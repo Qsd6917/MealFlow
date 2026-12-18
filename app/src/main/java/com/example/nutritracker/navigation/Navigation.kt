@@ -61,9 +61,6 @@ data class BottomNavItem(
 }
 
 val bottomNavItems = listOf(
-    BottomNavItem("首页", "Home", Icons.Filled.Home, Screen.Home.route),
-    BottomNavItem("日记", "Diary", Icons.Filled.CalendarMonth, Screen.Diary.route),
-    BottomNavItem("统计", "Stats", Icons.Filled.BarChart, Screen.Analytics.route),
-    BottomNavItem("我的", "Profile", Icons.Filled.Person, Screen.Profile.route),
-    BottomNavItem("设置", "Settings", Icons.Filled.Settings, Screen.Settings.route)
+    BottomNavItem("今日", "Today", Icons.Filled.Home, Screen.Home.route),
+    BottomNavItem("趋势", "Trends", Icons.Filled.BarChart, Screen.Analytics.route)
 )

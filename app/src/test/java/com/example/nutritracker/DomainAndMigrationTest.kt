@@ -32,14 +32,14 @@ class DomainAndMigrationTest {
     fun `intakeType suggestForTime covers meal windows cleanly`() {
         assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(4, 59)))
         assertEquals(IntakeType.BREAKFAST, IntakeType.suggestForTime(LocalTime.of(5, 0)))
-        assertEquals(IntakeType.BREAKFAST, IntakeType.suggestForTime(LocalTime.of(10, 29)))
-        assertEquals(IntakeType.LUNCH, IntakeType.suggestForTime(LocalTime.of(10, 30)))
-        assertEquals(IntakeType.LUNCH, IntakeType.suggestForTime(LocalTime.of(14, 29)))
-        assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(14, 30)))
+        assertEquals(IntakeType.BREAKFAST, IntakeType.suggestForTime(LocalTime.of(9, 59)))
+        assertEquals(IntakeType.LUNCH, IntakeType.suggestForTime(LocalTime.of(11, 0)))
+        assertEquals(IntakeType.LUNCH, IntakeType.suggestForTime(LocalTime.of(13, 59)))
+        assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(14, 0)))
         assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(16, 59)))
         assertEquals(IntakeType.DINNER, IntakeType.suggestForTime(LocalTime.of(17, 0)))
-        assertEquals(IntakeType.DINNER, IntakeType.suggestForTime(LocalTime.of(21, 29)))
-        assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(21, 30)))
+        assertEquals(IntakeType.DINNER, IntakeType.suggestForTime(LocalTime.of(20, 59)))
+        assertEquals(IntakeType.SNACK, IntakeType.suggestForTime(LocalTime.of(21, 0)))
     }
 
     @Test

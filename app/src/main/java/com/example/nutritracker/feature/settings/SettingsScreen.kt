@@ -498,20 +498,6 @@ fun SettingsScreen(
                     trailingContent = { TextButton(onClick = { showAiDialog = true }) { Text(tr("配置", "Configure")) } },
                     colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                ListItem(
-                    headlineContent = { Text(tr("识别后直接自动入库", "Auto-Log Without Review"), fontWeight = FontWeight.Medium) },
-                    supportingContent = {
-                        Text(
-                            if (state.aiAutoConfirm) tr("已开启：识别完成后直接保存", "On: Saves results automatically after analysis")
-                            else tr("已关闭：识别后弹出确认微调窗口", "Off: Opens review sheet to adjust portions first")
-                        )
-                    },
-                    trailingContent = {
-                        Switch(checked = state.aiAutoConfirm, onCheckedChange = { vm.setAiAutoConfirm(it) })
-                    },
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
-                )
             }
         }
 
@@ -547,7 +533,7 @@ fun SettingsScreen(
                     } else {
                         TextButton(onClick = {
                             val dateStr = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-                            exportLauncher.launch("NutriTracker_$dateStr.zip")
+                            exportLauncher.launch("MealFlow_$dateStr.zip")
                         }) { Text(tr("导出", "Export")) }
                     }
                 },
@@ -606,7 +592,7 @@ fun SettingsScreen(
                 .fillMaxWidth()
                 .clickable {
                     runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/cdz-hy/NutriTracker")))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Qsd6917/MealFlow")))
                     }.onFailure {
                         Toast.makeText(
                             context,
@@ -619,9 +605,9 @@ fun SettingsScreen(
             elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation)
         ) {
             ListItem(
-                headlineContent = { Text("NutriTracker", fontWeight = FontWeight.Medium) },
+                headlineContent = { Text(tr("食序 · MealFlow", "MealFlow"), fontWeight = FontWeight.Medium) },
                 supportingContent = {
-                    Text(tr("版本 $versionName · GPLv3 开源", "Version $versionName · Open Source (GPLv3)"))
+                    Text(tr("GitHub · $versionName · GPLv3", "GitHub · $versionName · GPLv3"))
                 },
                 leadingContent = { Icon(Icons.Filled.Info, null, tint = MaterialTheme.colorScheme.primary) },
                 colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)

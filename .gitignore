@@ -91,3 +91,17 @@ OpenNutriTracker-main/
 icon.png
 icon-1.png
 app/release/
+
+.scratch/
+!gradle/wrapper/gradle-wrapper.properties
+.gradle-home/
+.local-tools/
+.kotlin/
+.env
+.env.*
+*.keystore
+*.jks
+*.db
+*.zip
+*.apk
+*.aab

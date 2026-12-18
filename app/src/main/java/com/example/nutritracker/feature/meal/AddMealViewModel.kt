@@ -1,6 +1,8 @@
 package com.example.nutritracker.feature.meal
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -37,6 +39,8 @@ enum class ManualEntryMode(val label: String, val labelEn: String) {
 class AddMealViewModel @Inject constructor(
     @ApplicationContext private val appContext: Context,
     savedStateHandle: SavedStateHandle,
+    private val http: okhttp3.OkHttpClient,
+    private val tx: DatabaseTransactionRunner,
     private val mealRepo: MealRepository,
     private val intakeRepo: IntakeRepository,
     private val recipeRepo: RecipeRepository,
@@ -94,7 +98,7 @@ class AddMealViewModel @Inject constructor(
     ) { meals, query ->
         val q = query.trim()
         if (q.isEmpty()) emptyList()
-        else meals.filter { it.name.contains(q, ignoreCase = true) }.take(15)
+        else (meals + IngredientParser.pantry).filter { it.name.contains(q, ignoreCase = true) }.distinctBy { it.name }.take(15)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recipes: StateFlow<List<RecipeWithIngredients>> = combine(
@@ -168,9 +172,10 @@ class AddMealViewModel @Inject constructor(
         if (amount <= 0.0) return
         viewModelScope.launch {
             val dateTime = resolveDateTime(date)
+            val storedId = if (meal.id == 0L) mealRepo.upsert(meal) else meal.id
             intakeRepo.upsert(
                 Intake(
-                    mealId = meal.id,
+                    mealId = storedId,
                     intakeType = intakeType,
                     amount = amount,
                     unit = "g",
@@ -247,6 +252,129 @@ class AddMealViewModel @Inject constructor(
                 )
             )
             trackedDayRepo.saveGoalSnapshot(date, 0.0, 0.0, 0.0, 0.0)
+            NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
+        }
+    }
+
+    val library = mealRepo.getLibraryFlow()
+    val pastDishes = mealRepo.getAllFlow().map { meals -> meals.filter { !it.isArchived && it.source==MealSource.RECIPE && it.foodItemsJson!=null && it.portionLabel in listOf("整份","成品") }.sortedByDescending { it.id }.distinctBy { it.name } }
+    var draft by androidx.compose.runtime.mutableStateOf<List<IngredientDraft>>(emptyList())
+        private set
+    var importText by androidx.compose.runtime.mutableStateOf("")
+    var saving by androidx.compose.runtime.mutableStateOf(false)
+        private set
+    var failure by androidx.compose.runtime.mutableStateOf(false)
+        private set
+
+    fun review(rows: List<IngredientDraft>) {
+        if (!saving) { draft = rows; failure = false }
+    }
+
+    var percent by androidx.compose.runtime.mutableStateOf("100")
+    var cooked by androidx.compose.runtime.mutableStateOf("")
+    var busy by androidx.compose.runtime.mutableStateOf(false)
+    var notice by androidx.compose.runtime.mutableStateOf("")
+    var mode by androidx.compose.runtime.mutableStateOf(0)
+    val ratio get() = (percent.toDoubleOrNull() ?: 0.0) / 100
+    fun preview(foods:List<Meal>) {
+        if (busy || saving) return
+        val raw = importText.trim()
+        percent="100"
+        cooked=""
+        val title = Regex("""^([^：:\n]{1,24})[：:]""").find(raw)
+        val dish = title?.groupValues?.get(1)?.trim().orEmpty()
+        val local = IngredientParser.parse(raw.drop(title?.value?.length ?: 0), foods).map { it.copy(dish=dish) }
+        notice = ""
+        val prose = Regex("吃了|做了|用了|喝了|一锅").containsMatchIn(raw)
+        if (mode==1 || mode==0 && !prose && local.all { it.total!=null || it.note.contains("适量") }) {
+            review(local)
+            return
+        }
+        busy = true
+        viewModelScope.launch {
+            try {
+                val key = settingsRepo.aiApiKey.first()
+                require(key.isNotBlank())
+                val analyzer = com.example.nutritracker.feature.camera.AiFoodAnalyzer(http, com.google.gson.Gson(),
+                    key,settingsRepo.aiBaseUrl.first(),settingsRepo.aiModel.first(),isZh=true)
+                val result = analyzer.analyzeText(raw+"\n按整锅列明全部食材，组合菜的每项名称写成菜名|食材名，独立食物只写名称。").getOrThrow()
+                val estimates = result.foodItems.filter { it.weightG>0 && it.calories>=0 }.map {
+                    val name=it.name.substringAfter('|').trim()
+                    IngredientDraft(name,IngredientParser.fmt(it.weightG),IngredientParser.fmt(it.calories),
+                        whole=true,note="AI 估算",food=Meal(name=name,proteins100=100*it.protein/it.weightG,
+                        fat100=100*it.fat/it.weightG,carbohydrates100=100*it.carbs/it.weightG),
+                        dish=dish.ifBlank { it.name.substringBefore('|',"").trim() })
+                }
+                require(estimates.isNotEmpty())
+                if (prose && raw.contains("吃了") && raw.contains("一半")) percent="50"
+                review(if (prose) estimates else local.map { row ->
+                    val guess=estimates.firstOrNull { it.name==row.name }
+                    when {
+                        guess==null -> row
+                        row.total!=null -> row.copy(dish=row.dish.ifBlank { guess.dish })
+                        else -> guess.copy(grams=row.grams.ifBlank { guess.grams },
+                            energy=row.energy.ifBlank { guess.energy },whole=if(row.energy.isBlank()) true else row.whole,
+                            kj=row.kj,note=row.note+" · AI 估算")
+                    }
+                })
+            } catch (e:kotlinx.coroutines.CancellationException) { throw e }
+            catch (_:Exception) {
+                notice="AI 未完成，已保留原文和本地结果。返回原文可重试。"
+                review(local)
+            } finally { busy=false }
+        }
+    }
+
+    fun reuse(food:Meal) {
+        val items=food.parts()
+        if(items.isEmpty()) return
+        percent="100"
+        cooked=""
+        review(items.map { IngredientDraft(it.name,IngredientParser.fmt(it.weightG),IngredientParser.fmt(it.calories),
+            whole=true,note="历史菜品",dish=food.name,food=Meal(name=it.name, proteins100=it.protein*100/it.weightG.coerceAtLeast(1.0),
+            fat100=it.fat*100/it.weightG.coerceAtLeast(1.0),carbohydrates100=it.carbs*100/it.weightG.coerceAtLeast(1.0))) })
+    }
+
+    fun saveDraft(type: IntakeType, date: LocalDate, done: () -> Unit) {
+        val rows = draft.filter { it.total!=null }
+        val fraction=if(draft.any { it.dish.isNotBlank() }) ratio else 1.0
+        val weight=cooked.toDoubleOrNull()
+        if (saving || rows.isEmpty() || !(fraction>0 && fraction<=1)) return
+        val groups=draft.filter { it.dish.isNotBlank() }.groupBy { it.dish.trim() }
+        saving = true
+        failure = false
+        viewModelScope.launch {
+            try {
+                val stamp = resolveDateTime(date)
+                tx.runInTransaction {
+                    val foods = mealRepo.getAll().filterNot { it.isArchived }.toMutableList()
+                    groups.forEach { (title, parts) ->
+                        val meal = dishSnapshot(title,parts,weight.takeIf { groups.size==1 })
+                        val id=mealRepo.upsert(meal)
+                        intakeRepo.upsert(Intake(mealId=id,intakeType=type,amount=requireNotNull(meal.portionGrams)*fraction,dateTime=stamp))
+                    }
+                    rows.filter { it.dish.isBlank() }.forEach { row ->
+                        val kcal = requireNotNull(row.per100)
+                        val name = row.name.trim()
+                        val match = foods.firstOrNull { it.foodItemsJson==null && it.name == name && kotlin.math.abs(it.energyKcal100 - kcal) < 0.00001 }
+                        val stored = match ?: run {
+                            val base = row.food?.takeIf { it.name == name }?.copy(id=0L) ?: Meal(name = name)
+                            val food = base.copy(energyKcal100 = kcal, isArchived=row.volume)
+                            food.copy(id = mealRepo.upsert(food)).also { foods.add(it) }
+                        }
+                        intakeRepo.upsert(Intake(mealId = stored.id, intakeType = type,
+                            amount = requireNotNull(row.amount), unit=if(row.volume) "ml" else "g", dateTime = stamp))
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = true
+                return@launch
+            } finally { saving = false }
+            draft = emptyList()
+            importText = ""
+            done()
             NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
         }
     }

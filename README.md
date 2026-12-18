@@ -1,136 +1,41 @@
-# NutriTracker
+<img src="images/mealflow.svg" width="88" alt="食序">
 
-简体中文 | [English](README_EN.md)
+# 食序 · MealFlow
 
-一款基于 AI 拍照识别与文本速记的智能营养与卡路里追踪 Android 应用，帮助用户管理每日饮食、运动与健康目标。
+[English](README_EN.md)
 
-## 截图
+一个简洁的 Android 饮食记录应用。打开「记一餐」就能粘贴食材清单，也可以从常用食物中选择、手动填写热量或使用可选的 AI 辅助。
 
-<div align="center">
-<img src="images/1%20(1).jpg" alt="首页" width="240">&nbsp;&nbsp;
-<img src="images/1%20(2).jpg" alt="日记" width="240">&nbsp;&nbsp;
-<img src="images/1%20(3).jpg" alt="统计" width="240">
-<br><br>
-<img src="images/1%20(4).jpg" alt="个人资料" width="240">&nbsp;&nbsp;
-<img src="images/1%20(5).jpg" alt="设置" width="240">
-</div>
+## 从一份清单开始
 
-## 功能特性
+```text
+100g香菇 鸡蛋两个
+豆腐200g每百克223千焦
+小葱25g 姜丝适量
+```
 
-**AI 识别与录入**
-- 拍照或相册裁剪后识别食物，支持中餐、复合菜品与多图并发分析
-- 支持「AI 一句话记餐」文本描述速记，以及识别结果弹窗微调与批量确认
-- 支持食物库收藏/归档、多食材自定义食谱配比与整份/快速热量录入
+选择「智能解析」「仅本地」或「AI 解析」，点击「生成预览」。智能模式可能向配置的 AI 服务发送输入内容，离线请选「仅本地」。所有识别结果需手动确认，待补项可明确选择不计热量。
 
-**营养追踪与趋势分析**
-- TDEE 每日目标计算（IOM 2005 公式）与目标体重渐近调整
-- 四餐分区（早餐/午餐/晚餐/零食）与饮食日记跨日管理
-- 宏量营养素及膳食纤维、糖、钠等微量营养素追踪（IOM DRI 参考面板）
-- 周/月热量收支柱状图、宏量占比环图、连续打卡天数与近 7 日均值统计
+在清单前加上「白菜豆腐汤：」或在预览时填写菜名，即可合并记录。可调整食用比例，也可填写成品重量和实际食用重量。首页点餐次和菜名查看明细。没有注明每百克的标注按整份处理。不能确定重量的毫升数和「适量」不会自动当成克。鸡蛋按每个约 50 克估算，可修改。
 
-**健康数据、微件与个性化**
-- 50+ 种 MET 体力活动消耗追踪、自定义饮水快捷键与明细时间线
-- 体重历史趋势折线图与历史日期补录，支持 BMI 双标准（WHO / 中国 WGOC）
-- Jetpack Glance 桌面微件（一键 `+250ml` 记水与拍照直达）及 WorkManager 用餐/饮水提醒
-- 浅色/深色/跟随系统主题、Material You 动态取色、公英制（lbs/in）与 kcal/kJ 切换
-- Android Keystore 加密存储 API Key，支持 ZIP 全量备份导入导出
+- **今日**展示四餐、摄入量和营养素。个人目标可选，饮水与运动可展开。
+- **自定义**支持按每百克、整份或仅名称与热量记录。包装值优先，小型内置食物表只提供参考。缺少营养数据时统计可能偏低。
+- **趋势**支持按周和近 30 天回看。设置中提供数据导入和导出。
 
-## 技术栈
+## 隐私
 
-| 组件 | 技术 |
-|------|------|
-| 语言 | Kotlin 2.0.21 |
-| UI | Jetpack Compose + Material Design 3 |
-| 架构 | MVVM (ViewModel + StateFlow + Flow) |
-| 依赖注入 | Hilt 2.53.1 |
-| 数据库 | Room 2.6.1 |
-| 导航 | Navigation Compose 2.8.5 |
-| 相机 | CameraX 1.4.1 |
-| 网络与解析 | OkHttp 4.12.0 + Gson 2.11.0 |
-| 图片加载 | Coil 2.7.0 |
-| 配置与后台 | DataStore 1.1.1 · WorkManager 2.10.0 · Glance 1.1.1 |
-
-## 系统要求
-
-- Android Studio 最新稳定版
-- JDK 17+
-- Android SDK 35 (`compileSdk`)
-- 最低系统版本：Android 8.0 (API 26)
+清单解析和自定义记录不需要账号或 API Key。AI 功能由用户自行配置，调用时会把输入的文字或照片发送给所选服务商，可能产生费用。请勿公开密钥、签名文件、个人备份或带个人信息的截图。识别与能量估算仅供个人记录。
 
 ## 构建
 
-```bash
-# Debug 版本
-./gradlew assembleDebug
+需要 JDK 17、Android SDK Platform 35、Build Tools 35.0.0 和 Platform Tools。使用 Android Studio 打开根目录，或设置 JAVA_HOME 和 ANDROID_HOME。首次构建需要联网。最低 Android 8.0。
 
-# 运行单元测试
-./gradlew testDebugUnitTest
-
-# Release 版本（需配置签名）
-./gradlew assembleRelease
+```sh
+./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```
 
-APK 输出格式：`NutriTracker_v{版本号}_c{版本代码}_{构建类型}_{日期}.apk`
+Windows 使用 PowerShell 运行 `./dev.ps1 check` 检查环境，`./dev.ps1 build` 编译并测试，`./dev.ps1 run` 安装到已授权真机并启动。多设备时追加 `-Serial 设备序列号`。调试包位于 `app/build/outputs/apk/debug/`。应用 ID 为 `dev.qdy.mealdiary`。不要用不同签名覆盖已有安装。
 
-版本号在 [`version.properties`](version.properties) 中统一管理，修改此文件即可更新版本。
+## 许可与致谢
 
-## AI 配置
-
-应用不内置 AI 服务，需在设置页自行配置：
-
-- **API Key** - 必需（使用 Android Keystore 本地加密存储）
-- **Base URL** - 兼容 OpenAI `/chat/completions` 接口格式
-- **模型名称** - 需支持多模态图片输入以使用拍照识图
-
-设置页提供连接测试功能，可验证 API 配置与多模态识图能力。
-
-## 项目结构
-
-```text
-app/src/main/java/com/example/nutritracker/
-├── MainActivity.kt & RootViewModel.kt   # 主入口、全局主题与深度跳转
-├── data/
-│   ├── AppDatabase.kt                   # Room 数据库（9 张表，含 Schema 导出与迁移）
-│   ├── DataExportManager.kt             # ZIP 全量备份与事务导入
-│   ├── entity/                          # 数据实体与 MET 运动库
-│   ├── dao/                             # 响应式 Flow DAO 接口
-│   └── repository/                      # 数据仓库与加密设置管理
-├── di/                                  # Hilt 依赖注入模块
-├── feature/                             # 业务模块（首页/日记/统计/饮食库/拍照/活动/资料/设置/引导/来源）
-├── navigation/                          # 路由与 5 Tab 底部导航
-├── ui/
-│   ├── components/                      # 图表、卡片、AI 队列横幅与通用弹窗
-│   └── theme/                           # MD3 主题、动态配色与动画规范
-├── util/                                # BMI/TDEE/DRI 算法、图片处理与加密工具
-├── widget/                              # Jetpack Glance 桌面微件
-└── worker/                              # WorkManager 用餐与饮水定时提醒
-```
-
-## 数据库
-
-| 表名 | 用途 |
-|------|------|
-| `user` | 用户身体信息与目标设置（单用户模式） |
-| `meals` | 食物营养模板、收藏归档状态与子食物项 |
-| `intakes` | 饮食摄入记录 |
-| `recipes` | 自定义食谱定义 |
-| `recipe_ingredients` | 食谱食材配比关联 |
-| `tracked_days` | 每日追踪目标快照 |
-| `activities` | 体育活动消耗记录 |
-| `weight_logs` | 体重历史日志 |
-| `water_intakes` | 饮水记录 |
-
-## 权限
-
-- `INTERNET` - AI API 网络请求
-- `CAMERA` - 拍照识别食物
-- `POST_NOTIFICATIONS` - 用餐与饮水定时提醒通知（Android 13+）
-- `READ_MEDIA_IMAGES` / `READ_EXTERNAL_STORAGE` (API ≤ 32) - 从相册选择图片
-
-## 致谢
-
-本项目的灵感和部分程序思路来源于 [OpenNutriTracker](https://github.com/simonoppowa/OpenNutriTracker)，在此基础上进行了重构与功能扩展，打造了一个轻量化的纯 Android 原生版本。
-
-## 许可证
-
-本项目基于 [GNU General Public License v3.0](LICENSE) 开源。
+本项目基于 [cdz-hy/NutriTracker](https://github.com/cdz-hy/NutriTracker/tree/60fae82dc1a62cd64c11f8788021a5276b28e9e2) 修改，沿用 [GNU GPL v3](LICENSE)。感谢上游作者及贡献者。2026-12-18 起由 Qsd6917 修改导航、首页、食材解析、批量入账、趋势展示和构建流程。images 目录中的旧版截图来自上游，界面以当前构建为准。

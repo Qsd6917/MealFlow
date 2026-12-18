@@ -104,8 +104,8 @@ fun AnalyticsScreen(
                 SummaryStatCard(
                     icon = Icons.Filled.Restaurant,
                     title = tr("日均摄入", "Daily Avg"),
-                    value = UnitCalc.formatEnergy(state.avgIntakeKcal, state.useKj),
-                    subtitle = tr(
+                    value = if (state.loggedDaysCount == 0) "—" else UnitCalc.formatEnergy(state.avgIntakeKcal, state.useKj),
+                    subtitle = if (state.avgGoalKcal == 0.0) "尚未设置目标" else tr(
                         "日均目标 ${UnitCalc.formatEnergy(state.avgGoalKcal, state.useKj)}",
                         "Avg goal ${UnitCalc.formatEnergy(state.avgGoalKcal, state.useKj)}"
                     ),
@@ -131,7 +131,7 @@ fun AnalyticsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    CalorieBarChart(
+                    if (state.loggedDaysCount == 0) Text("记下第一餐后，在这里回看变化。") else CalorieBarChart(
                         points = state.caloriePoints,
                         useKj = state.useKj
                     )

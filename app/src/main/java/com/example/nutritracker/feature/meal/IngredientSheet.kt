@@ -1,0 +1,173 @@
+package com.example.nutritracker.feature.meal
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.nutritracker.data.entity.IntakeType
+import com.example.nutritracker.ui.components.mealTypeLabel
+import java.time.LocalDate
+
+@Composable
+fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
+                    ai: () -> Unit, saved: () -> Unit) {
+    val library by vm.library.collectAsStateWithLifecycle(emptyList())
+    val history by vm.pastDishes.collectAsStateWithLifecycle(emptyList())
+    val rows = vm.draft
+    var eaten by remember { mutableStateOf("") }
+    var menu by remember { mutableStateOf(false) }
+    var accept by remember(rows) { mutableStateOf(false) }
+    val modes=listOf("智能解析","仅本地","AI 解析")
+    val groups=rows.map { it.dish }.filter { it.isNotBlank() }.distinct()
+    val grouped=groups.isNotEmpty()
+    val valid=(!grouped || (vm.ratio>0 && vm.ratio<=1 && (vm.cooked.isBlank() || (vm.cooked.toDoubleOrNull() ?: 0.0) in 0.1..100000.0)))
+    val pending = rows.count { it.total == null }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (rows.isEmpty()) {
+            LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                item {
+                    OutlinedTextField(vm.importText, { vm.importText = it }, modifier = Modifier.fillMaxWidth(),
+                        enabled=!vm.busy, minLines = 4, maxLines = 9, shape = RoundedCornerShape(18.dp),
+                        placeholder = { Text("100g香菇  鸡蛋两个\n内酯豆腐200g每百克223千焦") })
+                }
+                item { Text("每项用空格、逗号或换行隔开。支持克数前置、语音输入和包装热量。未注明每百克时，按整份计算。",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                item {
+                    Row {
+                        if (vm.busy) LinearProgressIndicator(Modifier.weight(1f)) else if (vm.importText.isBlank()) TextButton(onClick = { vm.importText = IngredientParser.example }) { Text("试用示例") }
+                        else TextButton(onClick = { vm.importText = "" }) { Text("清空") }
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            TextButton(enabled=!vm.busy,onClick={menu=true}) { Text(modes[vm.mode]+" ⌄") }
+                            DropdownMenu(menu,{menu=false}) {
+                                modes.forEachIndexed { i,label -> DropdownMenuItem({Text(label)}, {vm.mode=i;menu=false}) }
+                            }
+                        }
+                    }
+                }
+                if(vm.importText.isBlank() && !vm.busy) item {
+                    history.take(4).forEach { food ->
+                            TextButton(onClick={vm.reuse(food)}) { Text("复用 · "+food.name) }
+                        }
+                }
+            }
+            Button(onClick = { focus.clearFocus(); vm.preview(library) },
+                enabled = !vm.busy && vm.importText.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp).height(52.dp)) {
+                Text(if(vm.busy) "正在解析…" else "生成预览")
+            }
+        } else {
+            LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                item {
+                    Column {
+                        if(vm.notice.isNotBlank()) Text(vm.notice,style=MaterialTheme.typography.bodySmall)
+                        OutlinedTextField(groups.singleOrNull().orEmpty(), { title ->
+                            vm.review(rows.map { it.copy(dish=title) })
+                        }, label={Text(if(groups.size>1) "填写名称合并全部" else "菜名 · 留空分别记录")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                        if(grouped) {
+                            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                val keyboard=KeyboardOptions(keyboardType=KeyboardType.Decimal)
+                                OutlinedTextField(vm.percent,{eaten="";vm.percent=it},label={Text("食用 %")},keyboardOptions=keyboard,modifier=Modifier.weight(1f))
+                                if(groups.size==1) OutlinedTextField(vm.cooked,{eaten="";vm.cooked=it},label={Text("成品 g · 可选")},keyboardOptions=keyboard,modifier=Modifier.weight(1f))
+                            }
+                            Row {
+                                listOf("25","50","100").forEach { n -> TextButton({eaten="";vm.percent=n}) { Text(n+"%") } }
+                                TextButton({vm.review(rows.map { it.copy(dish="") })}) { Text("拆分") }
+                            }
+                            if(vm.cooked.toDoubleOrNull()?.let { it>0 }==true) OutlinedTextField(eaten,{ value ->
+                                eaten=value
+                                value.toDoubleOrNull()?.let { vm.percent=IngredientParser.fmt(100*it/vm.cooked.toDouble()) }
+                            },label={Text("实际食用 g · 可选")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                            Text("整份已知 %.1f 千卡".format(rows.filter { it.dish.isNotBlank() }.sumOf { it.total ?: 0.0 }))
+                        }
+                    }
+                }
+                itemsIndexed(rows) { i,row ->
+                    var open by remember(i) { mutableStateOf(row.name.isBlank()) }
+                    if(!open && row.name.isNotBlank()) Surface(onClick={open=true},shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
+                        Row(Modifier.fillMaxWidth().padding(16.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text(row.name+"  "+row.grams+(if(row.grams.isBlank()) "" else if(row.volume) " ml" else " g"))
+                                Text(listOf(row.dish,row.note).filter { it.isNotBlank() }.joinToString(" · "),style=MaterialTheme.typography.labelSmall)
+                            }
+                            Text((row.total?.let { "%.1f 千卡".format(it) } ?: "待补")+"  ›")
+                        }
+                    } else Column {
+                    IngredientCard(row, !vm.saving,
+                        change = { next -> vm.review(vm.draft.toMutableList().apply { set(i,next) }) },
+                        remove = { vm.review(vm.draft.filterIndexed { index,_ -> index != i }) })
+                    Row {
+                        TextButton({open=false}) { Text("收起") }
+                        if(grouped) TextButton({vm.review(rows.mapIndexed { j,r -> if(i==j) r.copy(dish=if(r.dish.isBlank()) groups.first() else "") else r })}) { Text(if(row.dish.isBlank()) "加入菜品" else "单独记录") }
+                    }
+                    }
+                }
+                item { TextButton({vm.review(rows+IngredientDraft("","","",dish=groups.singleOrNull().orEmpty()))}) { Text("＋ 添加食材") } }
+            }
+            if(pending>0) Row(verticalAlignment=Alignment.CenterVertically) {
+                Checkbox(accept,{accept=it})
+                Text("本次不计入待补项的热量",style=MaterialTheme.typography.bodySmall)
+            }
+            if (vm.failure) Text("未能保存，记录未写入，请重试", color = MaterialTheme.colorScheme.error)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 10.dp)) {
+                Column(Modifier.weight(1f)) {
+                    Text(if (pending > 0) "已知小计 · ${pending} 项待补" else "本餐合计", style = MaterialTheme.typography.labelMedium)
+                    Text("%.1f 千卡".format(rows.sumOf { (it.total ?: 0.0)*if(it.dish.isBlank()) 1.0 else vm.ratio }), fontWeight = FontWeight.Bold)
+                }
+                Button(onClick = { vm.saveDraft(type,date,saved) }, enabled = valid && pending<rows.size && (pending == 0 || accept) && !vm.saving) {
+                    Text(if (vm.saving) "保存中" else "确认记录 · ${mealTypeLabel(type)}")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IngredientCard(row: IngredientDraft, enabled:Boolean, change:(IngredientDraft)->Unit, remove:()->Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(20.dp), color = colors.surfaceContainerLow) {
+        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.foundation.text.BasicTextField(row.name, { change(row.copy(name=it, food=null,note="自定义")) },
+                    modifier = Modifier.weight(1f), enabled=enabled, singleLine=true,
+                    textStyle = MaterialTheme.typography.titleMedium.copy(color=colors.onSurface,fontWeight=FontWeight.Bold))
+                Text(row.total?.let { "%.1f 千卡".format(it) } ?: "待补充",
+                    color=if (row.total == null) colors.error else colors.primary)
+                IconButton(onClick=remove, enabled=enabled, modifier=Modifier.size(40.dp)) {
+                    Icon(Icons.Default.Close,"移除${row.name}",Modifier.size(18.dp))
+                }
+            }
+            Text(row.note, style=MaterialTheme.typography.labelSmall, color=colors.onSurfaceVariant)
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                val keyboard = KeyboardOptions(keyboardType=KeyboardType.Decimal)
+                OutlinedTextField(row.grams, { change(row.copy(grams=it,note="手动调整")) },
+                    label={Text(if(row.volume) "体积 ml" else "重量 g")}, singleLine=true, keyboardOptions=keyboard,
+                    modifier=Modifier.weight(1f), enabled=enabled)
+                OutlinedTextField(row.energy, { change(row.copy(energy=it,note="手动调整")) },
+                    label={Text((if(row.whole) "整份" else if(row.volume) "每100ml" else "每100g") + if(row.kj) " 千焦" else " 千卡")},
+                    singleLine=true, keyboardOptions=keyboard, modifier=Modifier.weight(1.4f), enabled=enabled)
+            }
+            Row {
+                TextButton(onClick={change(row.copy(volume=!row.volume,grams="",energy="",food=null,note="请重新填写"))}, enabled=enabled) { Text(if(row.volume) "改用 g" else "改用 ml") }
+                TextButton(onClick={change(row.copy(whole=!row.whole,note="手动标注"))}, enabled=enabled) {
+                    Text(if(row.whole) "按百单位填" else "改按整份填")
+                }
+                TextButton(onClick={change(row.copy(kj=!row.kj,note="手动标注"))}, enabled=enabled) {
+                    Text(if(row.kj) "改填千卡" else "改填千焦")
+                }
+            }
+        }
+    }
+}

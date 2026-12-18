@@ -52,7 +52,7 @@ fun OnboardingScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = tr("欢迎使用 NutriTracker", "Welcome to NutriTracker"),
+                        text = tr("设置个人目标", "Set your goals"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )

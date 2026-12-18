@@ -1,10 +1,14 @@
-# NutriTracker
+# MealFlow · 食序
 
 [简体中文](README.md) | English
 
 A native Android nutrition and calorie tracking app powered by AI food photo recognition and quick text logging, helping users manage daily meals, physical activities, and health goals.
 
-## Screenshots
+Smart mode may send descriptions to your configured AI provider. Select 仅本地 for offline parsing. Add a dish name followed by a colon to group ingredients, then review portions and confirm. Open the center meal button, paste a list, then review the portions and energy values before saving. The offline parser is designed for Chinese ingredient descriptions. Photos and AI text analysis are optional and send input to the provider you configure. Keep API keys and signing material out of Git.
+
+Based on [NutriTracker](https://github.com/cdz-hy/NutriTracker/tree/60fae82dc1a62cd64c11f8788021a5276b28e9e2), licensed under [GPL v3](LICENSE). Modifications by Qsd6917 include the home screen, navigation, local ingredient parser, batch logging and visual identity.
+
+## Upstream screenshots
 
 <div align="center">
 <img src="images/1%20(1).jpg" alt="Home" width="240">&nbsp;&nbsp;
@@ -70,7 +74,7 @@ A native Android nutrition and calorie tracking app powered by AI food photo rec
 ./gradlew assembleRelease
 ```
 
-APK output format: `NutriTracker_v{versionName}_c{versionCode}_{buildType}_{date}.apk`
+APK output format: `MealFlow_v{versionName}_c{versionCode}_{buildType}_{date}.apk`
 
 App versioning is centrally managed in [`version.properties`](version.properties).
 

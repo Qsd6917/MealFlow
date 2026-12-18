@@ -192,10 +192,11 @@ fun AppDatePickerDialog(
 @Composable
 fun QuickAiTextLogDialog(
     initialType: IntakeType,
+    initialText: String = "",
     onDismiss: () -> Unit,
     onSubmit: (description: String, type: IntakeType) -> Unit
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember { mutableStateOf(initialText) }
     var selectedType by remember { mutableStateOf(initialType) }
     val isZh = LocalIsChinese.current
     val examples = remember(isZh) {

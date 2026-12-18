@@ -140,10 +140,10 @@ fun NutriTrackerNav(
         return
     }
 
-    val startDest = if (onboardingDone == true) Screen.Main.route else Screen.Onboarding.route
+    val startDest = Screen.Main.route
 
     LaunchedEffect(openCameraSignal, onboardingDone) {
-        if (openCameraSignal && onboardingDone == true) {
+        if (openCameraSignal) {
             val logicalDay = rootVm.currentLogicalDay()
             onConsumeCameraSignal()
             rootNav.navigate(Screen.CameraCapture.createRoute(IntakeType.suggestForTime().ordinal, logicalDay.toEpochDay()))
@@ -162,7 +162,7 @@ fun NutriTrackerNav(
             OnboardingScreen(
                 onDone = {
                     rootNav.navigate(Screen.Main.route) {
-                        popUpTo(Screen.Onboarding.route) { inclusive = true }
+                        popUpTo(Screen.Main.route) { inclusive = true }
                     }
                 },
                 onNavigateToSources = { rootNav.navigate(Screen.Sources.route) }
@@ -170,7 +170,7 @@ fun NutriTrackerNav(
         }
 
         composable(Screen.Main.route) {
-            MainScaffold(rootNav)
+            MainScaffold(rootNav, rootVm)
         }
 
         composable(
@@ -180,15 +180,18 @@ fun NutriTrackerNav(
                 navArgument("date") { type = NavType.LongType; defaultValue = LocalDate.now().toEpochDay() }
             )
         ) { backStackEntry ->
-            val typeId = backStackEntry.arguments?.getInt("intakeTypeId") ?: 0
+            val typeId = backStackEntry.arguments?.getInt("intakeTypeId")
+                ?: IntakeType.suggestForTime().ordinal
             val dateEpochDay = backStackEntry.arguments?.getLong("date") ?: LocalDate.now().toEpochDay()
             AddMealScreen(
                 intakeTypeId = typeId,
                 dateEpochDay = dateEpochDay,
-                onNavigateToCamera = { rootNav.navigate(Screen.CameraCapture.createRoute(typeId, dateEpochDay)) },
+                onNavigateToCamera = { selectedTypeId, selectedDateEpoch ->
+                    rootNav.navigate(Screen.CameraCapture.createRoute(selectedTypeId, selectedDateEpoch))
+                },
                 onMealSaved = { rootNav.popBackStack() },
-                onNavigateToEdit = { intakeId, mealId, tId ->
-                    rootNav.navigate(Screen.MealEdit.createRoute(intakeId, mealId, tId, dateEpochDay))
+                onNavigateToEdit = { intakeId, mealId, tId, selectedDateEpoch ->
+                    rootNav.navigate(Screen.MealEdit.createRoute(intakeId, mealId, tId, selectedDateEpoch))
                 },
                 onNavigateToLibrary = { tId, dEpoch ->
                     rootNav.navigate(Screen.FoodLibrary.createRoute(tId, dEpoch))
@@ -273,7 +276,8 @@ fun NutriTrackerNav(
 }
 
 @Composable
-fun MainScaffold(rootNav: NavHostController) {
+fun MainScaffold(rootNav: NavHostController, rootVm: RootViewModel) {
+    val scope = rememberCoroutineScope()
     val tabNav = rememberNavController()
     val currentBackStack by tabNav.currentBackStackEntryAsState()
     val currentRoute = currentBackStack?.destination?.route
@@ -285,7 +289,13 @@ fun MainScaffold(rootNav: NavHostController) {
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 0.dp
             ) {
-                bottomNavItems.forEach { tab ->
+                bottomNavItems.forEachIndexed { index, tab ->
+                    if (index == 1) {
+                        Button(onClick = {
+                            val type = com.example.nutritracker.data.entity.IntakeType.suggestForTime()
+                            scope.launch { rootNav.navigate(Screen.AddMeal.createRoute(type.ordinal, rootVm.currentLogicalDay().toEpochDay())) }
+                        }) { Text("＋ 记一餐") }
+                    }
                     val label = tab.label(LocalIsChinese.current)
                     NavigationBarItem(
                         icon = {
@@ -328,6 +338,8 @@ fun MainScaffold(rootNav: NavHostController) {
         ) {
             composable(Screen.Home.route) {
                 HomeScreen(
+                    openTab = { tabNav.navigate(it) { launchSingleTop = true } },
+                    setup = { rootNav.navigate(Screen.Onboarding.route) },
                     onNavigateToAddMeal = { typeId, dateEpoch ->
                         rootNav.navigate(Screen.AddMeal.createRoute(typeId, dateEpoch))
                     },

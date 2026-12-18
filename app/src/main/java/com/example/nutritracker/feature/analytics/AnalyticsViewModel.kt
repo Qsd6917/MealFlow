@@ -101,7 +101,7 @@ class AnalyticsViewModel @Inject constructor(
             val daysList = (0 until range.days).map { i -> startDate.plusDays(i.toLong()) }
             val fallbackBaseGoal = user?.let {
                 CalorieGoalCalc.getTotalKcalGoal(it, kcalAdj, 0.0, today)
-            } ?: 2000.0
+            } ?: 0.0
 
             val points = daysList.map { day ->
                 val dayIntakes = intakesByDay[day].orEmpty()
@@ -109,7 +109,7 @@ class AnalyticsViewModel @Inject constructor(
                 val intakeKcal = dayIntakes.sumOf { it.meal.energyKcal100 * it.intake.amount / 100.0 }
                 val burnedKcal = dayActivities.sumOf { it.burnedKcal }
                 val goalKcal = trackedByDate[day]?.calorieGoal?.takeIf { it > 0.0 }
-                    ?: (fallbackBaseGoal + burnedKcal)
+                    ?: (if (user == null) 0.0 else fallbackBaseGoal + burnedKcal)
                 DailyCaloriePoint(
                     date = day,
                     intakeKcal = intakeKcal,
@@ -118,7 +118,7 @@ class AnalyticsViewModel @Inject constructor(
                 )
             }
 
-            val activeDays = points.filter { it.intakeKcal > 0.0 }
+            val activeDays = points.filter { !intakesByDay[it.date].isNullOrEmpty() }
             val periodIntakes = daysList.flatMap { intakesByDay[it].orEmpty() }
             val divisor = activeDays.size.coerceAtLeast(1).toDouble()
 

@@ -1,6 +1,10 @@
 package com.example.nutritracker.feature.home
 
 import android.widget.Toast
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.sp
+import com.example.nutritracker.navigation.Screen
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,9 +19,12 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.example.nutritracker.feature.meal.parts
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +53,8 @@ import kotlin.math.roundToInt
 
 @Composable
 fun HomeScreen(
+    openTab: (String) -> Unit,
+    setup: () -> Unit,
     onNavigateToAddMeal: (Int, Long) -> Unit,
     onNavigateToAddActivity: (Long) -> Unit,
     onNavigateToSources: () -> Unit,
@@ -128,6 +137,8 @@ fun HomeScreen(
         }
     }
 
+    var expanded by remember { mutableStateOf(false) }
+    var collapsedSections by rememberSaveable { mutableStateOf((1 shl IntakeType.suggestForTime().ordinal).inv()) }
     val logicalEpoch = state.logicalToday.toEpochDay()
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -146,104 +157,63 @@ fun HomeScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(Dimens.CardSpacing)
             ) {
-                // 顶部快捷操作条 (AI 一句话记餐 / 拍照识图 / 食物库与食谱)
-                item(key = "quick_actions") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AssistChip(
-                            onClick = { showTextAiDialog = true },
-                            label = { Text(tr("AI 一句话记餐", "AI Text Log")) },
-                            leadingIcon = {
-                                Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        AssistChip(
-                            onClick = { onNavigateToCamera(IntakeType.suggestForTime().ordinal, logicalEpoch) },
-                            label = { Text(tr("拍照识图", "Photo Scan")) },
-                            leadingIcon = {
-                                Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(18.dp))
-                            }
-                        )
-                        AssistChip(
-                            onClick = { onNavigateToLibrary(IntakeType.suggestForTime().ordinal, logicalEpoch) },
-                            label = { Text(tr("食物库", "Food Library")) },
-                            leadingIcon = {
-                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(18.dp))
-                            }
-                        )
+                item("today") {
+                    val date = state.logicalToday
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF144C40)) {
+                            Image(androidx.compose.ui.res.painterResource(com.example.nutritracker.R.drawable.ic_launcher_foreground),
+                                null, Modifier.size(34.dp).graphicsLayer(scaleX = 1.28f, scaleY = 1.28f))
+                        }
+                        Spacer(Modifier.width(9.dp))
+                        Text(tr("食序", "MealFlow"), fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { openTab(Screen.Diary.route) }) {
+                            Text("${date.monthValue}月${date.dayOfMonth}日  ›")
+                        }
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { if (state.user == null) setup() else openTab(Screen.Profile.route) }) {
+                            Icon(Icons.Default.Person, "个人目标")
+                        }
+                        IconButton(onClick = { openTab(Screen.Settings.route) }) {
+                            Icon(Icons.Default.Settings, "设置")
+                        }
                     }
                 }
-
-                // 卡路里总览
-                item(key = "calorie_overview") {
-                    StaggeredFadeIn(index = 0) {
-                        CalorieOverviewCard(
-                            title = tr("今日热量", "Today's Calories"),
-                            goal = state.calorieGoal,
-                            supplied = state.caloriesSupplied,
-                            burned = state.caloriesBurned,
-                            left = state.caloriesLeft,
-                            isBelowFloor = state.isBelowKcalFloor,
-                            floor = state.recommendedFloor,
-                            useKj = state.useKj,
-                            onNavigateToSources = onNavigateToSources
-                        )
+                item("energy") { EnergyPanel(state, setup) }
+                item("meals") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("今日饮食", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { onNavigateToLibrary(IntakeType.suggestForTime().ordinal, logicalEpoch) }) {
+                            Text("食物库  ›")
+                        }
                     }
                 }
-
-                // 宏量营养素
-                item(key = "macro_progress") {
-                    StaggeredFadeIn(index = 1) {
-                        MacroProgressRow(
-                            carbsCurrent = state.carbsTracked,
-                            carbsGoal = state.carbsGoal,
-                            fatCurrent = state.fatTracked,
-                            fatGoal = state.fatGoal,
-                            proteinCurrent = state.proteinTracked,
-                            proteinGoal = state.proteinGoal
-                        )
-                    }
-                }
-
-                // 饮水
-                item(key = "water") {
-                    StaggeredFadeIn(index = 2) {
-                        WaterCard(
-                            currentMl = state.waterMl,
-                            goalMl = state.waterGoalMl,
-                            quickAmounts = state.waterQuickAmounts,
-                            onAddAmount = { vm.addWater(it) },
-                            onUndo = { vm.undoLastWaterIntake() },
-                            onOpenDetail = { showWaterDetail = true }
-                        )
-                    }
-                }
-
                 // 四餐分区
                 var animIdx = 3
                 IntakeType.entries.forEach { type ->
                     val section = state.mealSections.find { it.type == type }
+                    val sectionItems = section?.items.orEmpty()
                     val headerIdx = animIdx++
+                    val collapseBit = 1 shl type.ordinal
+                    val collapsed = (collapsedSections and collapseBit) != 0
 
                     item(key = "meal_header_$type") {
                         StaggeredFadeIn(index = headerIdx) {
                             MealSectionHeader(
                                 type = type,
                                 totalKcal = section?.totalKcal ?: 0.0,
+                                itemCount = sectionItems.size,
+                                collapsed = collapsed,
                                 useKj = state.useKj,
+                                onToggle = { collapsedSections = collapsedSections xor collapseBit },
                                 onAddClick = { onNavigateToAddMeal(type.ordinal, logicalEpoch) },
                                 onCameraClick = { onNavigateToCamera(type.ordinal, logicalEpoch) }
                             )
                         }
                     }
 
-                    if (section != null && section.items.isNotEmpty()) {
+                    if (sectionItems.isNotEmpty() && !collapsed) {
                         val itemsStartIdx = animIdx
-                        itemsIndexed(section.items, key = { _, item -> "intake_${item.intake.id}" }) { index, item ->
+                        itemsIndexed(sectionItems, key = { _, item -> "intake_${item.intake.id}" }) { index, item ->
                             StaggeredFadeIn(
                                 modifier = Modifier.animateItem(),
                                 index = itemsStartIdx + index
@@ -263,7 +233,27 @@ fun HomeScreen(
                                 )
                             }
                         }
-                        animIdx += section.items.size
+                        animIdx += sectionItems.size
+                    }
+                }
+
+                item("extras") {
+                    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (expanded) "收起饮水与运动" else "饮水与运动  ＋")
+                    }
+                }
+                if (expanded) {
+                // 饮水
+                item(key = "water") {
+                    StaggeredFadeIn(index = 2) {
+                        WaterCard(
+                            currentMl = state.waterMl,
+                            goalMl = state.waterGoalMl,
+                            quickAmounts = state.waterQuickAmounts,
+                            onAddAmount = { vm.addWater(it) },
+                            onUndo = { vm.undoLastWaterIntake() },
+                            onOpenDetail = { showWaterDetail = true }
+                        )
                     }
                 }
 
@@ -293,6 +283,7 @@ fun HomeScreen(
                             )
                         }
                     }
+                }
                 }
             }
         }
@@ -356,14 +347,17 @@ fun HomeScreen(
 private fun MealSectionHeader(
     type: IntakeType,
     totalKcal: Double,
+    itemCount: Int,
+    collapsed: Boolean,
     useKj: Boolean,
+    onToggle: () -> Unit,
     onAddClick: () -> Unit,
     onCameraClick: () -> Unit
 ) {
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .bounceClick { onAddClick() },
+            .bounceClick { if (itemCount > 0) onToggle() else onAddClick() },
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevationLow),
         shape = MaterialTheme.shapes.medium
@@ -396,6 +390,15 @@ private fun MealSectionHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.width(8.dp))
+            }
+            if (itemCount > 0) {
+                Icon(
+                    imageVector = if (collapsed) Icons.Filled.ExpandMore else Icons.Filled.ExpandLess,
+                    contentDescription = if (collapsed) tr("展开", "Expand") else tr("收起", "Collapse"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(2.dp))
             }
             IconButton(onClick = onCameraClick, modifier = Modifier.size(34.dp)) {
                 Icon(
@@ -491,17 +494,20 @@ private fun MealIntakeItem(
     var showFullScreenImage by remember { mutableStateOf<String?>(null) }
     val kcal = meal.energyKcal100 * intake.amount / 100.0
 
+    val parts=remember(meal.foodItemsJson) { meal.parts() }
+    val factor=intake.amount/(meal.portionGrams?.takeIf { it>0 } ?: intake.amount.coerceAtLeast(1.0))
+    var details by rememberSaveable(intake.id) { mutableStateOf(false) }
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onEdit),
+            .clickable { if(parts.isEmpty()) onEdit() else details=!details },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = MaterialTheme.shapes.medium
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Dimens.CardInnerPaddingCompact, vertical = 8.dp),
+                .padding(horizontal = Dimens.CardInnerPaddingCompact, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             val thumbnailPath = meal.localImagePath
@@ -531,7 +537,8 @@ private fun MealIntakeItem(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "${intake.amount.roundToInt()}g",
+                    text = if(parts.isNotEmpty()) "${parts.size} 种食材 · ${(factor*100).roundToInt()}% "+if(details) "⌃" else "⌄"
+                        else "${intake.amount.roundToInt()}${intake.unit}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -544,21 +551,28 @@ private fun MealIntakeItem(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
-            IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.Filled.Edit,
+            Row(
+                modifier = Modifier.padding(start = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CompactIconAction(
+                    icon = Icons.Filled.Edit,
                     contentDescription = tr("编辑", "Edit"),
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = onEdit
+                )
+                CompactIconAction(
+                    icon = Icons.Filled.Close,
+                    contentDescription = tr("删除", "Delete"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    onClick = { showDeleteConfirm = true }
                 )
             }
-            IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.size(32.dp)) {
-                Icon(
-                    Icons.Filled.Close,
-                    contentDescription = tr("删除", "Delete"),
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        }
+        if(details) parts.forEach { part ->
+            Row(Modifier.fillMaxWidth().padding(horizontal=20.dp,vertical=6.dp)) {
+                Text(part.name,Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                if(part.weightG>0) Text("${(part.weightG*factor).roundToInt()} g   "+UnitCalc.formatEnergy(part.calories*factor,useKj),style=MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -584,5 +598,62 @@ private fun MealIntakeItem(
 
     showFullScreenImage?.let { path ->
         FullScreenImageDialog(imagePath = path, onDismiss = { showFullScreenImage = null })
+    }
+}
+
+@Composable
+private fun CompactIconAction(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(15.dp),
+            tint = tint
+        )
+    }
+}
+
+@Composable
+private fun EnergyPanel(state: HomeUiState, setup: () -> Unit) {
+    val hasGoal = state.calorieGoal > 0
+    val amount = if (hasGoal) kotlin.math.abs(state.caloriesLeft) else state.caloriesSupplied
+    val cream = Color(0xFFEAF6E9)
+    Surface(shape = RoundedCornerShape(26.dp), color = Color(0xFF144C40), contentColor = cream) {
+        Column(Modifier.fillMaxWidth().padding(22.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (!hasGoal) "今日摄入" else if (state.caloriesLeft < 0) "已超出" else "剩余热量", Modifier.weight(1f))
+                if (!hasGoal) Surface(onClick = setup, shape = RoundedCornerShape(16.dp),
+                    color = cream.copy(alpha = .14f), contentColor = cream) {
+                    Text("设置目标  ›", Modifier.padding(horizontal = 13.dp, vertical = 7.dp), fontSize = 13.sp)
+                }
+            }
+            Text(UnitCalc.formatEnergy(amount, state.useKj), fontSize = 36.sp, fontWeight = FontWeight.Bold)
+            if (hasGoal) Text("已摄入 ${UnitCalc.formatEnergy(state.caloriesSupplied,state.useKj)}   /   目标 ${UnitCalc.formatEnergy(state.calorieGoal,state.useKj)}", fontSize = 13.sp)
+            Spacer(Modifier.height(22.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                listOf(Triple("蛋白质", state.proteinTracked, state.proteinGoal),
+                    Triple("碳水", state.carbsTracked, state.carbsGoal),
+                    Triple("脂肪", state.fatTracked, state.fatGoal)).forEachIndexed { index,(name,now,goal) ->
+                    Column(Modifier.weight(1f)) {
+                        Text(name, fontSize = 13.sp, color = cream.copy(alpha = .8f))
+                        Text("${now.roundToInt()} g", fontWeight = FontWeight.SemiBold)
+                        if (goal > 0) LinearProgressIndicator(progress = { (now / goal).toFloat().coerceIn(0f,1f) },
+                            color = listOf(Color(0xFFABEDBB),Color(0xFFFFD390),Color(0xFFBBD9FE))[index],
+                            trackColor = cream.copy(alpha = .17f), modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+                    }
+                }
+            }
+        }
     }
 }

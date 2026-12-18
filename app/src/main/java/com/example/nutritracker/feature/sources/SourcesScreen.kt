@@ -91,7 +91,7 @@ fun SourcesScreen(
                 ),
                 SourceEntry(
                     title = "非二元性别人士的卡路里估算",
-                    description = "能量消耗的研究历史上一直仅采用二元性别分类，因此目前并不存在一条经过验证的、适用于非二元性别人士的 TDEE 公式。NutriTracker 在此提供平均参考、雌激素型参考、睾酮型参考三种选项。如果精确数值对您确实重要，请咨询了解您激素状况的临床医师。",
+                    description = "能量消耗的研究历史上一直仅采用二元性别分类，因此目前并不存在一条经过验证的、适用于非二元性别人士的 TDEE 公式。食序在此提供平均参考、雌激素型参考、睾酮型参考三种选项。如果精确数值对您确实重要，请咨询了解您激素状况的临床医师。",
                     links = listOf(
                         SourceLink(
                             citation = "Linsenmeyer W, Waters J (2021). Sex and gender differences in nutrition research: considerations with the transgender and gender nonconforming population. Nutrition Journal, 20:6.",
@@ -162,7 +162,7 @@ fun SourcesScreen(
                 ),
                 SourceEntry(
                     title = "Calorie Estimates for Non-Binary Individuals",
-                    description = "Historical energy-expenditure research used binary sex categories, so no validated non-binary TDEE equation exists yet. NutriTracker offers Averaged, Estrogen-typical, and Testosterone-typical profiles. If precise clinical values matter for your care, please consult a clinician familiar with your hormone profile.",
+                    description = "Historical energy-expenditure research used binary sex categories, so no validated non-binary TDEE equation exists yet. MealFlow offers Averaged, Estrogen-typical, and Testosterone-typical profiles. If precise clinical values matter for your care, please consult a clinician familiar with your hormone profile.",
                     links = listOf(
                         SourceLink(
                             citation = "Linsenmeyer W, Waters J (2021). Sex and gender differences in nutrition research: considerations with the transgender and gender nonconforming population. Nutrition Journal, 20:6.",
@@ -233,8 +233,8 @@ fun SourcesScreen(
             item {
                 Text(
                     text = tr(
-                        "NutriTracker 的每一项计算都基于权威的、经同行评审的临床研究成果。您可以在此查阅每项公式和基准的数据出处，并自行前往原始文献求证。",
-                        "Every calculation in NutriTracker is grounded in peer-reviewed nutrition and clinical research. Explore each reference below or open the primary publication."
+                        "食序的每一项计算都基于权威的、经同行评审的临床研究成果。您可以在此查阅每项公式和基准的数据出处，并自行前往原始文献求证。",
+                        "Every calculation in MealFlow is grounded in peer-reviewed nutrition and clinical research. Explore each reference below or open the primary publication."
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

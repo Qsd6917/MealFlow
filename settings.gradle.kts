@@ -20,6 +20,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NutriTracker"
+rootProject.name = "MealFlow"
 include(":app")
  

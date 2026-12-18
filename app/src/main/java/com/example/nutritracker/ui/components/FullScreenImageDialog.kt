@@ -135,10 +135,10 @@ private suspend fun saveImageToGallery(context: Context, imagePath: String) {
             }
 
             val contentValues = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "NutriTracker_${System.currentTimeMillis()}.jpg")
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "MealFlow_${System.currentTimeMillis()}.jpg")
                 put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/NutriTracker")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/MealFlow")
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
             }

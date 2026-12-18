@@ -122,18 +122,8 @@ class HomeViewModel @Inject constructor(
             activityRepo.getByLogicalDayFlow(today, dayOffset),
             waterRepo.getByLogicalDayFlow(today, dayOffset)
         ) { user, todayIntakes, weekIntakes, activities, waterEntries ->
-            if (user == null) {
-                return@combine HomeUiState(
-                    isLoading = false,
-                    logicalToday = today,
-                    waterGoalMl = prefs.waterGoalMl,
-                    waterQuickAmounts = prefs.waterQuickAmounts,
-                    useKj = prefs.useKj
-                )
-            }
-
             val activityBurn = activities.sumOf { it.burnedKcal }
-            val calorieGoal = CalorieGoalCalc.getTotalKcalGoal(
+            val calorieGoal = if (user == null) 0.0 else CalorieGoalCalc.getTotalKcalGoal(
                 user = user,
                 userKcalAdjustment = prefs.kcalAdjustment,
                 totalKcalActivities = activityBurn,
@@ -182,8 +172,8 @@ class HomeViewModel @Inject constructor(
                 mealSections = sections,
                 activities = activities,
                 user = user,
-                isBelowKcalFloor = CalorieGoalCalc.isBelowRecommendedFloor(calorieGoal, user),
-                recommendedFloor = CalorieGoalCalc.recommendedFloor(user),
+                isBelowKcalFloor = user != null && CalorieGoalCalc.isBelowRecommendedFloor(calorieGoal, user),
+                recommendedFloor = if (user == null) 0.0 else CalorieGoalCalc.recommendedFloor(user),
                 useKj = prefs.useKj,
                 dayMicros = sumMicronutrients(todayIntakes, divisor = 1.0),
                 weeklyAvgMicros = sumMicronutrients(weekIntakes, divisor = 7.0)

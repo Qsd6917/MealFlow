@@ -1,10 +1,10 @@
 <resources>
-    <string name="app_name">NutriTracker</string>
+    <string name="app_name">MealFlow</string>
     <string name="widget_overview_label">Nutrition Overview (4×2)</string>
     <string name="widget_description">Shows remaining calories, 3 macros, and water progress with quick +250ml logging, photo scan, and adaptive sizing</string>
     <string name="widget_compact_label">Compact Tracker (2×2)</string>
     <string name="widget_compact_description">Compact 2×2 card for remaining calories, macro summary, water progress, and one-tap water logging</string>
-    <string name="medical_disclaimer">Disclaimer: Calorie, macro, and micronutrient targets provided by NutriTracker are based on public nutritional formulas and AI vision/text estimates for personal wellness tracking only, and do not constitute medical diagnosis or clinical nutrition advice.</string>
+    <string name="medical_disclaimer">Disclaimer: Calorie, macro, and micronutrient targets provided by MealFlow are based on public nutritional formulas and AI vision/text estimates for personal wellness tracking only, and do not constitute medical diagnosis or clinical nutrition advice.</string>
 
     <string name="widget_preview_calories_remaining">Remaining Today</string>
     <string name="widget_preview_calorie_value">1,420 kcal</string>

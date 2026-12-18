@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,15 +60,24 @@ import kotlin.math.roundToInt
 fun AddMealScreen(
     intakeTypeId: Int,
     dateEpochDay: Long = LocalDate.now().toEpochDay(),
-    onNavigateToCamera: () -> Unit,
+    onNavigateToCamera: (Int, Long) -> Unit,
     onMealSaved: () -> Unit,
-    onNavigateToEdit: (Long, Long, Int) -> Unit,
+    onNavigateToEdit: (Long, Long, Int, Long) -> Unit,
     onNavigateToLibrary: (Int, Long) -> Unit,
     navController: NavController,
     vm: AddMealViewModel = hiltViewModel()
 ) {
-    val intakeType = IntakeType.entries.getOrElse(intakeTypeId) { IntakeType.BREAKFAST }
-    val targetDate = remember(dateEpochDay) { LocalDate.ofEpochDay(dateEpochDay) }
+    val initialType = remember(intakeTypeId) {
+        IntakeType.entries.getOrNull(intakeTypeId) ?: IntakeType.suggestForTime()
+    }
+    var selectedTypeOrdinal by rememberSaveable(intakeTypeId) {
+        mutableStateOf(initialType.ordinal)
+    }
+    var selectedDateEpochDay by rememberSaveable(dateEpochDay) {
+        mutableStateOf(dateEpochDay)
+    }
+    val intakeType = IntakeType.entries.getOrElse(selectedTypeOrdinal) { initialType }
+    val targetDate = remember(selectedDateEpochDay) { LocalDate.ofEpochDay(selectedDateEpochDay) }
 
     LaunchedEffect(intakeType, targetDate) {
         vm.setTargetContext(intakeType, targetDate)
@@ -87,6 +97,7 @@ fun AddMealScreen(
     val analysisError by vm.analysisError.collectAsStateWithLifecycle()
     val analysisSuccess by vm.analysisSuccess.collectAsStateWithLifecycle(initialValue = null)
 
+    var showImport by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     var showManualAdd by remember { mutableStateOf(false) }
     var showTextAi by remember { mutableStateOf(false) }
     var reviewingTask by remember { mutableStateOf<AnalysisTask?>(null) }
@@ -109,12 +120,15 @@ fun AddMealScreen(
         ?.getStateFlow<String?>("selected_image_notes", null)?.collectAsStateWithLifecycle()
     val returnedDateEpochDay = navController.currentBackStackEntry?.savedStateHandle
         ?.getStateFlow<Long?>("selected_date", null)?.collectAsStateWithLifecycle()
+    val returnedIntakeTypeId = navController.currentBackStackEntry?.savedStateHandle
+        ?.getStateFlow<Int?>("intake_type_id", null)?.collectAsStateWithLifecycle()
 
     LaunchedEffect(selectedImageUrisStr?.value) {
         val urisJson = selectedImageUrisStr?.value
         if (!urisJson.isNullOrBlank()) {
             val notes = selectedImageNotes?.value ?: ""
-            val camDateEpochDay = returnedDateEpochDay?.value ?: dateEpochDay
+            val camDateEpochDay = returnedDateEpochDay?.value ?: selectedDateEpochDay
+            val camType = IntakeType.entries.getOrNull(returnedIntakeTypeId?.value ?: intakeType.ordinal) ?: intakeType
             navController.currentBackStackEntry?.savedStateHandle?.remove<String>("selected_image_uris")
             navController.currentBackStackEntry?.savedStateHandle?.remove<String>("selected_image_notes")
             navController.currentBackStackEntry?.savedStateHandle?.remove<Int>("intake_type_id")
@@ -123,7 +137,7 @@ fun AddMealScreen(
                 val listType = object : TypeToken<List<String>>() {}.type
                 val uriStrings: List<String> = Gson().fromJson(urisJson, listType)
                 val uris = uriStrings.map { Uri.parse(it) }
-                vm.analyzeAndCreateMeals(context, uris, intakeType, notes, LocalDate.ofEpochDay(camDateEpochDay))
+                vm.analyzeAndCreateMeals(context, uris, camType, notes, LocalDate.ofEpochDay(camDateEpochDay))
             } catch (_: Exception) {
             }
         }
@@ -140,14 +154,19 @@ fun AddMealScreen(
         }
     }
 
+    val reviewing = showImport && vm.draft.isNotEmpty()
+    androidx.activity.compose.BackHandler(reviewing || vm.saving) {
+        if (!vm.saving) vm.review(emptyList())
+    }
     Scaffold(
+        modifier = Modifier.imePadding(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(
-                            text = mealTypeLabel(intakeType),
+                            text = if (reviewing) "确认食材 · ${vm.draft.size}" else mealTypeLabel(intakeType),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -159,12 +178,14 @@ fun AddMealScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onMealSaved) {
+                    IconButton(enabled = !vm.saving, onClick = { if (reviewing) vm.review(emptyList()) else onMealSaved() }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "Back"))
                     }
                 },
                 actions = {
-                    TextButton(onClick = { onNavigateToLibrary(intakeTypeId, dateEpochDay) }) {
+                    if (reviewing) TextButton(enabled = !vm.saving, onClick = { vm.review(emptyList()) }) {
+                        Text("返回原文")
+                    } else TextButton(onClick = { onNavigateToLibrary(intakeType.ordinal, targetDate.toEpochDay()) }) {
                         Icon(Icons.AutoMirrored.Filled.MenuBook, null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text(tr("食物库", "Library"))
@@ -174,56 +195,30 @@ fun AddMealScreen(
             )
         }
     ) { padding ->
-        Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            MealContextSelector(
+                selectedType = intakeType,
+                selectedDate = targetDate,
+                enabled = !vm.saving,
+                onSelectType = { selectedTypeOrdinal = it.ordinal },
+                onSelectDate = { selectedDateEpochDay = it.toEpochDay() }
+            )
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
+                modifier = Modifier.fillMaxWidth().weight(1f)
             ) {
-                // Three quick log modes
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = Dimens.ContentPadding, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onNavigateToCamera,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
-                    ) {
-                        Icon(Icons.Filled.CameraAlt, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("拍照识图", "Photo"), maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = { showTextAi = true },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    ) {
-                        Icon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("AI文字", "AI Text"), maxLines = 1)
-                    }
-                    FilledTonalButton(
-                        onClick = { showManualAdd = true },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    ) {
-                        Icon(Icons.Filled.Edit, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(tr("手动/快记", "Manual"), maxLines = 1)
+                if (!reviewing) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Dimens.ContentPadding, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(selected = showImport, onClick = { showImport = true }, label = { Text("清单导入") })
+                        FilterChip(selected = !showImport, onClick = { showImport = false }, label = { Text("常用") })
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showManualAdd = true }, contentPadding = PaddingValues(4.dp)) { Text("自定义") }
+                        IconButton(onClick = { onNavigateToCamera(intakeType.ordinal, targetDate.toEpochDay()) }) { Icon(Icons.Filled.CameraAlt, "拍照") }
                     }
                 }
-
+                if (showImport) {
+                    IngredientSheet(vm, intakeType, targetDate, ai = { showTextAi = true }, saved = onMealSaved)
+                } else {
                 // Local food library & recipe search bar
                 OutlinedTextField(
                     value = searchQuery,
@@ -271,7 +266,7 @@ fun AddMealScreen(
                             item {
                                 Text(
                                     text = tr(
-                                        "未找到匹配的食物或食谱，可点击上方“AI文字”或“手动/快记”添加",
+                                        "没有找到？试试自定义食物。",
                                         "No matches found — try AI Text or Manual entry above"
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
@@ -341,13 +336,14 @@ fun AddMealScreen(
                                     MealIntakeCard(
                                         item = item,
                                         useKj = useKj,
-                                        onEdit = { onNavigateToEdit(item.intake.id, item.meal.id, intakeTypeId) },
+                                        onEdit = { onNavigateToEdit(item.intake.id, item.meal.id, intakeType.ordinal, targetDate.toEpochDay()) },
                                         onDelete = { vm.deleteIntake(item.intake) }
                                     )
                                 }
                             }
                         }
                     }
+                }
                 }
             }
 
@@ -362,7 +358,7 @@ fun AddMealScreen(
                 onReviewPending = { reviewingTask = it },
                 onRetryFailed = { vm.retryAiTask(it) },
                 onDismissFailed = { vm.dismissAiTask(it) },
-                modifier = Modifier.align(Alignment.BottomCenter)
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
@@ -397,6 +393,7 @@ fun AddMealScreen(
     if (showTextAi) {
         QuickAiTextLogDialog(
             initialType = intakeType,
+            initialText = vm.importText,
             onDismiss = { showTextAi = false },
             onSubmit = { desc, chosenType ->
                 vm.analyzeTextMeal(desc, chosenType, targetDate)
@@ -449,6 +446,117 @@ fun AddMealScreen(
 }
 
 @Composable
+private fun MealContextSelector(
+    selectedType: IntakeType,
+    selectedDate: LocalDate,
+    enabled: Boolean,
+    onSelectType: (IntakeType) -> Unit,
+    onSelectDate: (LocalDate) -> Unit
+) {
+    val isZh = LocalIsChinese.current
+    var showDatePicker by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Dimens.ContentPadding, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = { onSelectDate(selectedDate.minusDays(1)) },
+                enabled = enabled,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Filled.ChevronLeft,
+                    contentDescription = tr("前一天", "Previous day"),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                onClick = { if (enabled) showDatePicker = true },
+                modifier = Modifier.weight(1f),
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                ) {
+                    Icon(
+                        Icons.Filled.CalendarMonth,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = LocaleHelper.formatDateWithWeekday(selectedDate, isZh),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+            IconButton(
+                onClick = { onSelectDate(selectedDate.plusDays(1)) },
+                enabled = enabled,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Filled.ChevronRight,
+                    contentDescription = tr("后一天", "Next day"),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IntakeType.entries.forEach { type ->
+                FilterChip(
+                    selected = type == selectedType,
+                    enabled = enabled,
+                    onClick = { onSelectType(type) },
+                    label = { Text(mealTypeLabel(type), maxLines = 1) },
+                    leadingIcon = {
+                        Icon(
+                            mealTypeIcon(type),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+            }
+        }
+    }
+
+    if (showDatePicker) {
+        AppDatePickerDialog(
+            initialDate = selectedDate,
+            onDismiss = { showDatePicker = false },
+            onConfirm = {
+                onSelectDate(it)
+                showDatePicker = false
+            }
+        )
+    }
+}
+
+@Composable
 private fun EmptyMealState(intakeType: IntakeType) {
     val infiniteTransition = rememberInfiniteTransition(label = "pulse")
     val pulseScale by infiniteTransition.animateFloat(
@@ -481,7 +589,7 @@ private fun EmptyMealState(intakeType: IntakeType) {
             Text(tr("还没有记录", "No entries yet"), style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
                 tr(
-                    "拍照识图、AI 一句话记餐或搜索食物库添加",
+                    "从上方搜索，或添加自定义食物",
                     "Tap Photo, AI Text, or search your library above"
                 ),
                 style = MaterialTheme.typography.bodySmall,
@@ -699,7 +807,7 @@ private fun ManualAddDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr("手动添加 / 快记", "Manual / Quick Add"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) },
+        title = { Text(tr("自定义食物", "Manual / Quick Add"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier

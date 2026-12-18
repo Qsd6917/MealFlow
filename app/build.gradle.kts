@@ -31,7 +31,7 @@ android {
     val versionProps = loadVersionProps()
 
     defaultConfig {
-        applicationId = "com.example.nutritracker"
+        applicationId = "dev.qdy.mealdiary"
         minSdk = 26
         targetSdk = 35
         versionCode = (versionProps["VERSION_CODE"] ?: "1").toInt()
@@ -69,7 +69,7 @@ android {
         variant.outputs.all {
             val output = this as? com.android.build.gradle.api.ApkVariantOutput
             val dateStr = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"))
-            output?.outputFileName = "NutriTracker_v${variant.versionName}_c${variant.versionCode}_${variant.buildType.name}_$dateStr.apk"
+            output?.outputFileName = "MealFlow_v${variant.versionName}_c${variant.versionCode}_${variant.buildType.name}_$dateStr.apk"
         }
     }
 }
@@ -132,4 +132,10 @@ dependencies {
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+tasks.withType<Test>().configureEach {
+    val testTemp = temporaryDir.resolve("jvm")
+    systemProperty("java.io.tmpdir", testTemp.absolutePath)
+    doFirst { testTemp.mkdirs() }
 }

@@ -154,7 +154,6 @@ class AiAnalysisManager @Inject constructor(
                 val apiKey = settingsRepo.aiApiKey.first()
                 val baseUrl = settingsRepo.aiBaseUrl.first()
                 val model = settingsRepo.aiModel.first()
-                val autoConfirm = settingsRepo.aiAutoConfirm.first()
 
                 if (apiKey.isBlank()) {
                     val isZh = LocaleHelper.isChinese(appContext)
@@ -187,32 +186,16 @@ class AiAnalysisManager @Inject constructor(
                         if (task.uris.isNotEmpty()) {
                             ImageUtils.cleanupTempFiles(appContext, task.uris)
                         }
-                        if (autoConfirm) {
-                            val nowZh = LocaleHelper.isChinese(appContext)
-                            persistAnalysisResult(
-                                mealName = resolveMealName(analysisResult.nutritionResult),
-                                items = analysisResult.nutritionResult.foodItems,
-                                fallbackTotals = analysisResult.nutritionResult,
-                                thumbnailPath = analysisResult.thumbnailPath,
-                                intakeType = task.intakeType,
-                                date = task.date
-                            )
-                            _tasks.update { list -> list.filterNot { it.id == task.id } }
-                            val typeLabel = LocaleHelper.mealTypeLabel(task.intakeType, nowZh)
-                            _analysisSuccess.emit(
-                                LocaleHelper.tr(nowZh, "AI 识别成功！已记录$typeLabel", "AI logged to $typeLabel")
-                            )
-                        } else {
-                            updateTask(task.id) {
-                                it.copy(status = TaskStatus.AWAITING_CONFIRM, result = analysisResult)
-                            }
+                        // Always require manual confirmation, even if a legacy auto-confirm preference exists.
+                        updateTask(task.id) {
+                            it.copy(status = TaskStatus.AWAITING_CONFIRM, result = analysisResult)
                         }
                     },
                     onFailure = { error ->
-                        val msg = error.message ?: LocaleHelper.tr(
+                        val msg = error.message?.takeIf { it.isNotBlank() } ?: LocaleHelper.tr(
                             LocaleHelper.isChinese(appContext),
-                            "识别失败，请重试！",
-                            "Analysis failed, please retry."
+                            "识别失败，请稍后重试！",
+                            "Analysis failed. Please retry later."
                         )
                         _analysisError.value = msg
                         updateTask(task.id) { it.copy(status = TaskStatus.FAILED, errorMessage = msg) }
@@ -220,11 +203,11 @@ class AiAnalysisManager @Inject constructor(
                 )
             } catch (_: CancellationException) {
                 // Handled by cancelTask
-            } catch (e: Exception) {
-                val msg = e.message ?: LocaleHelper.tr(
+            } catch (_: Exception) {
+                val msg = LocaleHelper.tr(
                     LocaleHelper.isChinese(appContext),
-                    "网络或配置异常，请重试！",
-                    "Network or configuration error, please retry."
+                    "分析过程出现异常，请稍后重试！",
+                    "Something went wrong during analysis. Please retry later."
                 )
                 _analysisError.value = msg
                 updateTask(task.id) { it.copy(status = TaskStatus.FAILED, errorMessage = msg) }

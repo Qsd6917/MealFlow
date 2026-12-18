@@ -7,12 +7,19 @@ import com.example.nutritracker.util.LocaleHelper
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
+import java.util.Locale
+import javax.net.ssl.SSLException
 
 data class AnalysisResult(
     val nutritionResult: NutritionResult,
@@ -56,6 +63,13 @@ class AiFoodAnalyzer(
     private val isZh: Boolean = LocaleHelper.isCurrentLocaleChinese()
 ) {
 
+    private val isDeepSeekCompatible: Boolean
+        get() {
+            val normalizedModel = model.trim().lowercase(Locale.ROOT)
+            val normalizedBaseUrl = baseUrl.trim().lowercase(Locale.ROOT)
+            return normalizedModel.contains("deepseek") || normalizedBaseUrl.contains("deepseek")
+        }
+
     suspend fun analyzeImages(
         context: Context,
         imageUris: List<Uri>,
@@ -67,11 +81,36 @@ class AiFoodAnalyzer(
                     IllegalArgumentException(LocaleHelper.tr(isZh, "请至少提供一张图片！", "Please provide at least one image."))
                 )
             }
-            val base64List = imageUris.map { ImageUtils.uriToCompressedBase64(context, it) }
-            val requestBody = buildImageRequestJson(base64List, notes)
-            executeChatRequest(requestBody)
-        } catch (e: Exception) {
-            Result.failure(e)
+            val base64List = try {
+                imageUris.map { ImageUtils.uriToCompressedBase64(context, it) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                return@withContext Result.failure(
+                    Exception(
+                        LocaleHelper.tr(
+                            isZh,
+                            "读取图片失败，请重新选择或拍摄后重试！",
+                            "Failed to read the image. Please reselect or retake the photo and retry."
+                        )
+                    )
+                )
+            }
+            executeChatRequest { isRetry ->
+                buildImageRequestJson(base64List, notes, isRetry)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.failure(
+                Exception(
+                    LocaleHelper.tr(
+                        isZh,
+                        "图片分析失败，请稍后重试！",
+                        "Image analysis failed. Please retry later."
+                    )
+                )
+            )
         }
     }
 
@@ -82,14 +121,37 @@ class AiFoodAnalyzer(
                     IllegalArgumentException(LocaleHelper.tr(isZh, "请输入食物描述！", "Please enter a meal description."))
                 )
             }
-            val requestBody = buildTextRequestJson(description.trim())
-            executeChatRequest(requestBody)
-        } catch (e: Exception) {
-            Result.failure(e)
+            val trimmed = description.trim()
+            executeChatRequest { isRetry ->
+                buildTextRequestJson(trimmed, isRetry)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.failure(
+                Exception(
+                    LocaleHelper.tr(
+                        isZh,
+                        "文本分析失败，请稍后重试！",
+                        "Text analysis failed. Please retry later."
+                    )
+                )
+            )
         }
     }
 
-    private fun executeChatRequest(requestBody: String): Result<NutritionResult> {
+    private sealed interface ChatOutcome {
+        data class Success(val result: NutritionResult) : ChatOutcome
+        data class Failure(val error: Throwable) : ChatOutcome
+        data object Truncated : ChatOutcome
+    }
+
+    /**
+     * Executes a chat completion request with at most [MAX_TRUNCATION_RETRIES] retries
+     * when the model output is truncated (e.g. empty content / partial JSON with finish_reason=length).
+     * Retries reuse a more compact prompt for the same analysis request.
+     */
+    private fun executeChatRequest(buildBody: (isRetry: Boolean) -> String): Result<NutritionResult> {
         val cleanBaseUrl = baseUrl.trim().trimEnd('/')
         if (cleanBaseUrl.isBlank() || model.isBlank()) {
             return Result.failure(
@@ -103,6 +165,32 @@ class AiFoodAnalyzer(
             )
         }
 
+        var attempt = 0
+        while (true) {
+            val isRetry = attempt > 0
+            val outcome = sendChatRequest(cleanBaseUrl, buildBody(isRetry))
+            when (outcome) {
+                is ChatOutcome.Success -> return Result.success(outcome.result)
+                is ChatOutcome.Failure -> return Result.failure(outcome.error)
+                ChatOutcome.Truncated -> {
+                    if (attempt >= MAX_TRUNCATION_RETRIES) {
+                        return Result.failure(
+                            Exception(
+                                LocaleHelper.tr(
+                                    isZh,
+                                    "AI 输出过长被截断，请简化描述或减少食物项后重试！",
+                                    "AI output was truncated. Please shorten the description and retry."
+                                )
+                            )
+                        )
+                    }
+                    attempt++
+                }
+            }
+        }
+    }
+
+    private fun sendChatRequest(cleanBaseUrl: String, requestBody: String): ChatOutcome {
         val request = Request.Builder()
             .url("$cleanBaseUrl/chat/completions")
             .addHeader("Authorization", "Bearer $apiKey")
@@ -110,62 +198,140 @@ class AiFoodAnalyzer(
             .post(requestBody.toRequestBody("application/json".toMediaType()))
             .build()
 
-        client.newCall(request).execute().use { response ->
-            val body = response.body?.string()
-            if (!response.isSuccessful) {
-                val detail = body?.take(180)?.takeIf { it.isNotBlank() }?.let { ": $it" } ?: ""
-                return Result.failure(
-                    Exception(
-                        LocaleHelper.tr(
-                            isZh,
-                            "API 服务返回错误 (${response.code})$detail",
-                            "API returned error (${response.code})$detail"
+        return try {
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string()
+                if (!response.isSuccessful) {
+                    return@use ChatOutcome.Failure(Exception(friendlyHttpError(response.code, body)))
+                }
+                if (body.isNullOrBlank()) {
+                    return@use ChatOutcome.Failure(
+                        Exception(
+                            LocaleHelper.tr(
+                                isZh,
+                                "AI 没有返回内容，请重试！",
+                                "AI returned an empty response. Please retry."
+                            )
                         )
                     )
-                )
-            }
-            if (body.isNullOrBlank()) {
-                return Result.failure(
-                    Exception(LocaleHelper.tr(isZh, "AI 没有返回内容，请重试！", "AI returned empty response, please retry."))
-                )
-            }
+                }
 
-            val result = try {
-                parseResponse(body)
-            } catch (_: JsonSyntaxException) {
-                return Result.failure(
-                    Exception(
-                        LocaleHelper.tr(
-                            isZh,
-                            "AI 响应的 JSON 数据格式解析失败，请重试！",
-                            "Failed to parse AI JSON response, please retry."
+                val parsed = try {
+                    parseResponseInternal(body)
+                } catch (_: TruncatedResponseException) {
+                    return@use ChatOutcome.Truncated
+                } catch (_: JsonSyntaxException) {
+                    return@use ChatOutcome.Failure(
+                        Exception(
+                            LocaleHelper.tr(
+                                isZh,
+                                "AI 返回的数据格式异常，请重试！",
+                                "AI returned malformed data. Please retry."
+                            )
                         )
                     )
-                )
-            } catch (e: Exception) {
-                return Result.failure(
-                    Exception(e.message ?: LocaleHelper.tr(isZh, "分析结果解析失败", "Failed to parse analysis result"))
-                )
-            }
-
-            if (result.totalCalories <= 0.0 && result.foodItems.isEmpty()) {
-                return Result.failure(
-                    Exception(
-                        LocaleHelper.tr(
-                            isZh,
-                            "未检测到明显的食物或有效热量信息，请补充描述或重新拍摄！",
-                            "No recognizable food or valid calorie data detected. Try adding notes or retaking the photo."
+                } catch (e: Exception) {
+                    return@use ChatOutcome.Failure(
+                        Exception(
+                            e.message ?: LocaleHelper.tr(isZh, "分析结果解析失败，请重试！", "Failed to parse analysis result. Please retry.")
                         )
                     )
-                )
-            }
+                }
 
-            return Result.success(result)
+                val result = parsed.result
+                if (result.totalCalories <= 0.0 && result.foodItems.isEmpty()) {
+                    return@use ChatOutcome.Failure(
+                        Exception(
+                            LocaleHelper.tr(
+                                isZh,
+                                "未检测到明显的食物或有效热量信息，请补充描述或重新拍摄！",
+                                "No recognizable food or valid calorie data detected. Try adding notes or retaking the photo."
+                            )
+                        )
+                    )
+                }
+                ChatOutcome.Success(result)
+            }
+        } catch (e: IOException) {
+            ChatOutcome.Failure(Exception(friendlyNetworkError(e)))
+        } catch (_: Exception) {
+            ChatOutcome.Failure(
+                Exception(
+                    LocaleHelper.tr(
+                        isZh,
+                        "请求 AI 服务失败，请检查网络和设置后重试！",
+                        "Failed to call the AI service. Please check your network and settings, then retry."
+                    )
+                )
+            )
         }
     }
 
-    private fun buildImageRequestJson(base64Images: List<String>, notes: String): String {
-        val prompt = if (isZh) {
+    private fun friendlyNetworkError(error: IOException): String = when (error) {
+        is SocketTimeoutException -> LocaleHelper.tr(
+            isZh,
+            "请求超时，请检查网络后重试！",
+            "Request timed out. Please check your network and retry."
+        )
+        is UnknownHostException, is ConnectException -> LocaleHelper.tr(
+            isZh,
+            "无法连接 AI 服务，请检查网络或 Base URL 配置！",
+            "Cannot reach the AI service. Please check your network or Base URL."
+        )
+        is SSLException -> LocaleHelper.tr(
+            isZh,
+            "安全连接失败，请检查网络或代理设置！",
+            "Secure connection failed. Please check your network or proxy settings."
+        )
+        else -> LocaleHelper.tr(
+            isZh,
+            "网络连接失败，请检查网络后重试！",
+            "Network connection failed. Please check your network and retry."
+        )
+    }
+
+    private fun friendlyHttpError(code: Int, body: String?): String {
+        val base = when (code) {
+            400 -> LocaleHelper.tr(isZh, "AI 请求参数有误（HTTP 400），请检查模型与配置", "AI request was rejected (HTTP 400). Check the model and settings.")
+            401, 403 -> LocaleHelper.tr(isZh, "API Key 无效或无权限（HTTP $code），请检查设置", "Invalid API Key or permission denied (HTTP $code). Check your AI settings.")
+            404 -> LocaleHelper.tr(isZh, "接口地址或模型不存在（HTTP 404），请检查 Base URL 和模型名称", "Endpoint or model not found (HTTP 404). Check Base URL and model name.")
+            408 -> LocaleHelper.tr(isZh, "AI 服务请求超时（HTTP 408），请稍后重试", "AI service request timed out (HTTP 408). Please retry later.")
+            429 -> LocaleHelper.tr(isZh, "请求过于频繁或额度不足（HTTP 429），请稍后重试", "Too many requests or quota exceeded (HTTP 429). Please retry later.")
+            in 500..599 -> LocaleHelper.tr(isZh, "AI 服务暂时不可用（HTTP $code），请稍后重试", "AI service is temporarily unavailable (HTTP $code). Please retry later.")
+            else -> LocaleHelper.tr(isZh, "AI 服务返回错误（HTTP $code）", "AI service returned an error (HTTP $code)")
+        }
+        val detail = extractErrorDetail(body)
+        return if (detail.isNullOrBlank()) base else "$base: $detail"
+    }
+
+    private fun extractErrorDetail(body: String?): String? {
+        val trimmed = body?.trim().orEmpty()
+        if (!trimmed.startsWith("{")) return null
+        return try {
+            val root = gson.fromJson(trimmed, Map::class.java) as? Map<*, *> ?: return null
+            val error = root["error"]
+            val raw = when (error) {
+                is Map<*, *> -> error["message"] as? String
+                is String -> error
+                else -> root["message"] as? String
+            }
+            raw?.replace(Regex("\\s+"), " ")?.trim()?.take(120)?.takeIf { it.isNotBlank() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun buildImageRequestJson(base64Images: List<String>, notes: String, isRetry: Boolean = false): String {
+        val prompt = if (isRetry) {
+            val notesBlock = if (notes.isNotBlank()) (if (isZh) "\n用户补充说明：$notes\n" else "\nUser notes: $notes\n") else ""
+            if (isZh) {
+                """你是资深营养师与多模态食物识别专家。请将多张图片视为同一次餐食，识别所有食物及原料，按常见份量估算克重并计算热量与营养素。跨图不要重复计算，拆解复合菜品，估算烹饪油与调味料。只输出完整 JSON，不要 markdown 代码块、思考过程或额外说明。$notesBlock
+${compactOutputSchema()}"""
+            } else {
+                """You are a senior dietitian and multimodal food recognition expert. Treat all photos as one meal, identify every food and ingredient, estimate weights in grams, and compute calories and nutrients. Avoid double-counting across images, decompose composite dishes, and include cooking oil and seasonings. Return ONLY complete JSON, with no markdown fences, thinking, or extra prose.$notesBlock
+${compactOutputSchema()}"""
+            }
+        } else if (isZh) {
             val notesBlock = if (notes.isNotBlank()) "\n# 用户补充说明\n$notes\n" else ""
             """# Role
 你是一个精通全球饮食、尤其是中国本土菜系（外卖、家常菜、地方小吃）的资深营养师与多模态计算机视觉专家。
@@ -211,50 +377,43 @@ ${outputSchemaPrompt()}"""
             )
         }
 
-        return gson.toJson(
-            mapOf(
-                "model" to model,
-                "messages" to listOf(mapOf("role" to "user", "content" to contentList)),
-                "max_tokens" to 8192,
-                "temperature" to 0.1
-            )
-        )
+        return buildRequestPayload(contentList, maxTokens = 8192)
     }
 
-    private fun buildTextRequestJson(description: String): String {
+    private fun buildTextRequestJson(description: String, isRetry: Boolean = false): String {
         val prompt = if (isZh) {
-            """# Role
-你是一个精通中国本土饮食、外卖规格与营养成分估算的资深营养师。
-
-# Task
-用户用自然语言描述了一顿饭或食物组合：
-"$description"
-
-请解析其中包含的每项食物及合理份量（克/g），计算总热量、三大宏量营养素及关键微量营养素。若用户未写明份量，请按中国常见单人份标准合理估算（如一碗面约350-450g含面与浇头、一个鸡蛋约50g、一罐饮料330ml等）。
-
-${outputSchemaPrompt()}"""
+            val retryHint = if (isRetry) "\n注意：上一次输出被截断。请直接输出完整 JSON，不要思考过程、解释或代码块。" else ""
+            """你是资深营养师。请解析以下餐食描述，拆分每项食物并按中国常见单人份估算克重，计算热量、宏量营养素和关键微量营养素。
+描述：$description
+要求：meal_name 和食物名用中文；未注明份量时按常见标准估算（一碗面约400g、一个鸡蛋约50g、一罐饮料330ml）；单位：g（weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g）、mg（sodium_mg/cholesterol_mg）、kcal（calories）。只输出完整 JSON，不要 markdown 代码块、注释或额外说明。$retryHint
+${compactOutputSchema()}"""
         } else {
-            """# Role
-You are an experienced nutritionist skilled at estimating portions and nutrients from natural language descriptions of meals.
-
-# Task
-The user described a meal or food combo:
-"$description"
-
-Parse each food component with realistic weights in grams (g), and compute total calories, macronutrients, and key micronutrients. When portion sizes are unspecified, infer standard single-serving weights.
-
-${outputSchemaPrompt()}"""
+            val retryHint = if (isRetry) "\nNote: the previous output was truncated. Output the complete JSON directly, with no thinking, explanation, or code fences." else ""
+            """You are a senior dietitian. Parse the meal description below into food items with realistic single-serving weights in grams, then compute calories, macronutrients, and key micronutrients.
+Description: $description
+Rules: use English for meal_name and food names; infer standard portions when unspecified (e.g., a bowl of noodles ~400g, one egg ~50g, a can of drink 330ml); units: g (weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g), mg (sodium_mg/cholesterol_mg), kcal (calories). Return ONLY complete JSON, with no markdown fences, comments, or extra prose.$retryHint
+${compactOutputSchema()}"""
         }
 
-        return gson.toJson(
-            mapOf(
-                "model" to model,
-                "messages" to listOf(mapOf("role" to "user", "content" to prompt)),
-                "max_tokens" to 4096,
-                "temperature" to 0.1
-            )
-        )
+        return buildRequestPayload(prompt, maxTokens = 4096)
     }
+
+    private fun buildRequestPayload(content: Any, maxTokens: Int): String {
+        val payload = linkedMapOf<String, Any>(
+            "model" to model,
+            "messages" to listOf(mapOf("role" to "user", "content" to content)),
+            "max_tokens" to maxTokens,
+            "temperature" to 0.1
+        )
+        if (isDeepSeekCompatible) {
+            // DeepSeek-compatible endpoints otherwise spend the output budget on reasoning and return empty content.
+            payload["thinking"] = mapOf("type" to "disabled")
+        }
+        return gson.toJson(payload)
+    }
+
+    private fun compactOutputSchema(): String =
+        """{"meal_name":"","total_calories":0,"total_protein":0,"total_fat":0,"total_carbs":0,"total_fiber_g":0,"total_sugars_g":0,"total_saturated_fat_g":0,"total_sodium_mg":0,"total_cholesterol_mg":0,"food_items":[{"name":"","weight_g":0,"calories":0,"protein":0,"fat":0,"carbs":0,"fiber_g":0,"sugars_g":0,"saturated_fat_g":0,"sodium_mg":0,"cholesterol_mg":0}]}"""
 
     private fun outputSchemaPrompt(): String = if (isZh) {
         """# Output Format
@@ -324,9 +483,21 @@ Units: weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g in grams (g);
 }"""
     }
 
-    internal fun parseResponse(json: String): NutritionResult {
+    private data class ParsedChat(
+        val result: NutritionResult,
+        val finishReason: String?
+    )
+
+    private class TruncatedResponseException : Exception()
+
+    private fun isLengthFinish(finishReason: String?): Boolean =
+        finishReason.equals("length", ignoreCase = true)
+
+    internal fun parseResponse(json: String): NutritionResult = parseResponseInternal(json).result
+
+    private fun parseResponseInternal(json: String): ParsedChat {
         val root = try {
-            gson.fromJson(json, Map::class.java)
+            gson.fromJson(json, Map::class.java) as? Map<*, *>
         } catch (_: Exception) {
             throw Exception(
                 LocaleHelper.tr(
@@ -354,12 +525,20 @@ Units: weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g in grams (g);
         }
 
         val choiceFirst = choices.first()
+        val finishReason = choiceFirst["finish_reason"] as? String
         val message = choiceFirst["message"] as? Map<*, *>
-            ?: throw Exception(LocaleHelper.tr(isZh, "AI 响应中缺少 message 字段", "Missing 'message' field in AI response"))
+            ?: throw Exception(
+                if (isLengthFinish(finishReason)) {
+                    LocaleHelper.tr(isZh, "AI 输出被截断", "AI output was truncated")
+                } else {
+                    LocaleHelper.tr(isZh, "AI 响应中缺少 message 字段", "Missing 'message' field in AI response")
+                }
+            )
 
         val contentObj = message["content"]
         val content: String = when (contentObj) {
             null -> {
+                if (isLengthFinish(finishReason)) throw TruncatedResponseException()
                 (message["refusal"] as? String)?.let {
                     throw Exception(LocaleHelper.tr(isZh, "AI 拒绝回答: $it", "AI refused: $it"))
                 }
@@ -368,34 +547,45 @@ Units: weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g in grams (g);
                 )
             }
             is String -> contentObj
-            is List<*> -> {
-                val textPart = contentObj.find { it is Map<*, *> && it["type"] == "text" }
-                (textPart as? Map<*, *>)?.get("text") as? String ?: contentObj.toString()
-            }
+            is List<*> -> contentObj.mapNotNull { part ->
+                val map = part as? Map<*, *> ?: return@mapNotNull null
+                map["text"] as? String
+            }.joinToString("")
             else -> contentObj.toString()
         }
 
         if (content.isBlank()) {
-            val finishReason = choiceFirst["finish_reason"] as? String ?: "unknown"
+            if (isLengthFinish(finishReason)) throw TruncatedResponseException()
+            val reason = finishReason ?: "unknown"
             throw Exception(
                 LocaleHelper.tr(
                     isZh,
-                    "AI 返回了空内容 (finish_reason=$finishReason)",
-                    "AI returned empty content (finish_reason=$finishReason)"
+                    "AI 返回了空内容 (finish_reason=$reason)",
+                    "AI returned empty content (finish_reason=$reason)"
                 )
             )
         }
 
         val cleaned = extractJsonFromContent(content)
         if (cleaned.isBlank()) {
+            if (isLengthFinish(finishReason)) throw TruncatedResponseException()
             throw Exception(LocaleHelper.tr(isZh, "AI 返回的内容中没有 JSON 数据", "No JSON data found in AI response"))
         }
 
-        return gson.fromJson(cleaned, NutritionResult::class.java)
-            ?: throw Exception(LocaleHelper.tr(isZh, "解析结果为空", "Parsed result is empty"))
+        val result = try {
+            gson.fromJson(cleaned, NutritionResult::class.java)
+        } catch (e: Exception) {
+            if (isLengthFinish(finishReason)) throw TruncatedResponseException()
+            throw e
+        } ?: run {
+            if (isLengthFinish(finishReason)) throw TruncatedResponseException()
+            throw Exception(LocaleHelper.tr(isZh, "解析结果为空", "Parsed result is empty"))
+        }
+        return ParsedChat(result, finishReason)
     }
 
     companion object {
+        internal const val MAX_TRUNCATION_RETRIES = 1
         private val THINK_TAG_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
 
         /**

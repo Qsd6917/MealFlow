@@ -85,7 +85,7 @@ class SettingsRepository @Inject constructor(
         }
         lang
     }
-    val dynamicColorEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.DYNAMIC_COLOR_ENABLED] ?: true }
+    val dynamicColorEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.DYNAMIC_COLOR_ENABLED] ?: false }
     val useKj: Flow<Boolean> = context.dataStore.data.map { it[Keys.USE_KJ] ?: false }
 
     val mealReminderEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.MEAL_REMINDER_ENABLED] ?: false }
