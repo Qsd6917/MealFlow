@@ -91,6 +91,7 @@ object IngredientParser {
     private val portionUnitSet = setOf("个", "枚", "颗", "根", "碗", "片", "盒", "块", "只", "粒", "茶匙", "汤匙", "小勺", "大勺", "勺")
 
     fun estimatePortionGrams(name: String, unit: String): Double? {
+        PersonalPortions.lookup(name, unit)?.let { return it.amount }
         val terms = FoodReferenceDb.expandAliases(name)
         for (term in terms) {
             commonPortions[term to unit]?.let { return it }

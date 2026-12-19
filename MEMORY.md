@@ -23,5 +23,7 @@
 - 清单导入与「常用」搜索统一遵循 `IngredientParser.resolveFood` 优先级：`输入标注 > 个人食物库（收藏优先） > 参考食物库 > 内置 pantry 离线兜底`。非标准常用份量由 `IngredientParser.commonPortions` / `estimatePortionGrams` 提供可编辑参考值。
 - feature/meal/OpenFoodFactsClient 使用 `https://search.openfoodfacts.org/search`（旧 `cgi/search.pl` 常返回 `HTTP 503`），解析优先 `hits`（兼容 `products`）与 `brands` 数组标签，支持 `energy-kj_100g` 及 `sodium_100g`/`salt_100g` 换算。
 - feature/analytics 下的 AI 饮食复盘使用 SHA-256 周期指纹缓存（前缀 `review_v2_`，`max_tokens = 1500`，`finish_reason == "length"` 且过短时不写入缓存）。
+- `PersonalPortions`（`personal_portions.json`）与 `PersonalBarcodes`（`personal_barcodes.json`）均随 `NutriTrackerApp` 启动异步加载，并由 `DataExportManager` 在 `ImportScope.includeDiet` 下随 ZIP 备份/合并恢复；`IngredientParser.estimatePortionGrams` 优先读取个人校准值，再回落全局 `commonPortions`。
+- `OpenFoodFactsClient.lookupBarcode` 使用 `https://world.openfoodfacts.org/api/v2/product/<code>.json`；未命中时引导 `NutritionLabelParser` 解析营养表并绑定条码。
 - data/DataExportManager 支持 `ImportScope` 分模块选择与合并模式（跳过重复记录）。
 - 工程协作与分诊配置位于 docs/agents/（issue-tracker.md、triage-labels.md、domain.md），由 AGENTS.md 末尾索引。

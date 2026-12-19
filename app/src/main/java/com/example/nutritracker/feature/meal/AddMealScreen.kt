@@ -108,6 +108,7 @@ fun AddMealScreen(
     var reviewingTask by remember { mutableStateOf<AnalysisTask?>(null) }
     var quickLogMealTarget by remember { mutableStateOf<Meal?>(null) }
     var quickLogRecipeTarget by remember { mutableStateOf<RecipeWithIngredients?>(null) }
+    var showLabelParserDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -334,12 +335,19 @@ fun AddMealScreen(
                             }
                         } else if (offSearched && !offLoading && offError == null) {
                             item(key = "off_empty") {
-                                Text(
-                                    text = tr("Open Food Facts 未找到匹配商品", "No Open Food Facts matches found"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = tr("未找到匹配商品，可直接录入包装营养成分表并关联。", "Not found — paste the nutrition label to save it."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                                    )
+                                    TextButton(onClick = { showLabelParserDialog = true }) {
+                                        Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(tr("粘贴/识别包装营养成分表", "Parse Nutrition Label"))
+                                    }
+                                }
                             }
                         }
                     }
@@ -481,6 +489,70 @@ fun AddMealScreen(
             onConfirm = { mealName, type, date, mult, items, fallback, thumb ->
                 vm.confirmAiTask(task.id, mealName, type, date, mult, items, fallback, thumb)
                 reviewingTask = null
+            }
+        )
+    }
+
+    if (showLabelParserDialog) {
+        val barcodeHint = searchQuery.trim().takeIf { it.all { c -> c.isDigit() } && it.length in 8..14 }
+        var foodName by remember { mutableStateOf(if (barcodeHint == null) searchQuery.trim() else "") }
+        var rawLabel by remember { mutableStateOf("") }
+        val parsed = remember(rawLabel, foodName) { NutritionLabelParser.parse(rawLabel, foodName) }
+        AlertDialog(
+            onDismissRequest = { showLabelParserDialog = false },
+            title = { Text(tr("包装营养成分表解析", "Parse Nutrition Label")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (barcodeHint != null) {
+                        Text(
+                            tr("将绑定条码：$barcodeHint", "Will bind barcode: $barcodeHint"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    OutlinedTextField(
+                        value = foodName,
+                        onValueChange = { foodName = it },
+                        label = { Text(tr("商品名称", "Product Name")) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = rawLabel,
+                        onValueChange = { rawLabel = it },
+                        label = { Text(tr("粘贴营养成分表（每100g）", "Paste label text (per 100g)")) },
+                        placeholder = { Text("能量 223千焦\n蛋白质 5.0克\n脂肪 2.5克\n碳水化合物 2.8克\n钠 25毫克") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (parsed != null) {
+                        Text(
+                            tr(
+                                "预览：${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · 蛋 ${parsed.proteins100}g · 脂 ${parsed.fat100}g · 碳 ${parsed.carbohydrates100}g" +
+                                    (parsed.sodium100?.let { " · 钠 ${it.roundToInt()}mg" } ?: ""),
+                                "Preview: ${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · P ${parsed.proteins100}g · F ${parsed.fat100}g · C ${parsed.carbohydrates100}g"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = parsed != null,
+                    onClick = {
+                        parsed?.let { meal ->
+                            vm.saveLabelFood(meal, barcodeHint)
+                            quickLogMealTarget = meal
+                            showLabelParserDialog = false
+                        }
+                    }
+                ) { Text(tr("保存并记录", "Save & Log")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLabelParserDialog = false }) { Text(tr("取消", "Cancel")) }
             }
         )
     }

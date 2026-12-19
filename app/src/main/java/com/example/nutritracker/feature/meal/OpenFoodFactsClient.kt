@@ -44,6 +44,36 @@ object OpenFoodFactsClient {
         }
     }
 
+    private const val BARCODE_URL = "https://world.openfoodfacts.org/api/v2/product"
+
+    fun lookupBarcode(http: OkHttpClient, barcode: String): Meal? {
+        val code = barcode.trim().filter { it.isDigit() }
+        if (code.length < 8) return null
+        val url = "$BARCODE_URL/$code.json".toHttpUrl().newBuilder()
+            .addQueryParameter("fields", FIELDS)
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (response.code == 404) return null
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body?.string().orEmpty()
+            return parseBarcodeResponse(body)
+        }
+    }
+
+    internal fun parseBarcodeResponse(json: String): Meal? {
+        if (json.isBlank()) return null
+        val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return null
+        val status = root.get("status")?.asFlexibleDouble()?.toInt() ?: 0
+        if (status != 1) return null
+        val obj = root.get("product")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        return parseProductObject(obj)
+    }
+
     internal fun parseSearchResponse(json: String): List<Meal> {
         if (json.isBlank()) return emptyList()
         val root = runCatching { JsonParser.parseString(json).asJsonObject }.getOrNull() ?: return emptyList()
@@ -54,52 +84,53 @@ object OpenFoodFactsClient {
 
         for (element in products) {
             if (!element.isJsonObject) continue
-            val obj = element.asJsonObject
-            val zhName = obj.stringOrNull("product_name_zh")
-            val rawName = zhName ?: obj.stringOrNull("product_name") ?: continue
-            val brand = obj.firstBrandOrNull()
-
-            val displayName = if (brand != null && !rawName.contains(brand, ignoreCase = true)) {
-                "$brand · $rawName"
-            } else {
-                rawName
-            }
-
-            val dedupeKey = displayName.lowercase()
+            val meal = parseProductObject(element.asJsonObject) ?: continue
+            val dedupeKey = meal.name.lowercase()
             if (!seenNames.add(dedupeKey)) continue
-
-            val nutriments = obj.get("nutriments")?.takeIf { it.isJsonObject }?.asJsonObject ?: continue
-            val kcal = nutriments.doubleOrNull("energy-kcal_100g")
-                ?: nutriments.doubleOrNull("energy-kj_100g")?.let { it / 4.184 }
-                ?: nutriments.doubleOrNull("energy_100g")?.let { it / 4.184 }
-                ?: continue
-            if (kcal < 0.0 || kcal > 1200.0) continue
-
-            val carbs = (nutriments.doubleOrNull("carbohydrates_100g") ?: 0.0).coerceAtLeast(0.0)
-            val fat = (nutriments.doubleOrNull("fat_100g") ?: 0.0).coerceAtLeast(0.0)
-            val proteins = (nutriments.doubleOrNull("proteins_100g") ?: 0.0).coerceAtLeast(0.0)
-            val sugars = nutriments.doubleOrNull("sugars_100g")?.takeIf { it >= 0.0 }
-            val satFat = nutriments.doubleOrNull("saturated-fat_100g")?.takeIf { it >= 0.0 }
-            val fiber = nutriments.doubleOrNull("fiber_100g")?.takeIf { it >= 0.0 }
-            val sodiumMg = nutriments.doubleOrNull("sodium_100g")?.takeIf { it >= 0.0 }?.times(1000.0)
-                ?: nutriments.doubleOrNull("salt_100g")?.takeIf { it >= 0.0 }?.times(393.4)
-
-            results.add(
-                Meal(
-                    name = displayName,
-                    source = MealSource.MANUAL,
-                    energyKcal100 = kcal,
-                    carbohydrates100 = carbs,
-                    fat100 = fat,
-                    proteins100 = proteins,
-                    sugars100 = sugars,
-                    saturatedFat100 = satFat,
-                    fiber100 = fiber,
-                    sodium100 = sodiumMg
-                )
-            )
+            results.add(meal)
         }
         return results
+    }
+
+    private fun parseProductObject(obj: JsonObject): Meal? {
+        val zhName = obj.stringOrNull("product_name_zh")
+        val rawName = zhName ?: obj.stringOrNull("product_name") ?: return null
+        val brand = obj.firstBrandOrNull()
+
+        val displayName = if (brand != null && !rawName.contains(brand, ignoreCase = true)) {
+            "$brand · $rawName"
+        } else {
+            rawName
+        }
+
+        val nutriments = obj.get("nutriments")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val kcal = nutriments.doubleOrNull("energy-kcal_100g")
+            ?: nutriments.doubleOrNull("energy-kj_100g")?.let { it / 4.184 }
+            ?: nutriments.doubleOrNull("energy_100g")?.let { it / 4.184 }
+            ?: return null
+        if (kcal < 0.0 || kcal > 1200.0) return null
+
+        val carbs = (nutriments.doubleOrNull("carbohydrates_100g") ?: 0.0).coerceAtLeast(0.0)
+        val fat = (nutriments.doubleOrNull("fat_100g") ?: 0.0).coerceAtLeast(0.0)
+        val proteins = (nutriments.doubleOrNull("proteins_100g") ?: 0.0).coerceAtLeast(0.0)
+        val sugars = nutriments.doubleOrNull("sugars_100g")?.takeIf { it >= 0.0 }
+        val satFat = nutriments.doubleOrNull("saturated-fat_100g")?.takeIf { it >= 0.0 }
+        val fiber = nutriments.doubleOrNull("fiber_100g")?.takeIf { it >= 0.0 }
+        val sodiumMg = nutriments.doubleOrNull("sodium_100g")?.takeIf { it >= 0.0 }?.times(1000.0)
+            ?: nutriments.doubleOrNull("salt_100g")?.takeIf { it >= 0.0 }?.times(393.4)
+
+        return Meal(
+            name = displayName,
+            source = MealSource.MANUAL,
+            energyKcal100 = kcal,
+            carbohydrates100 = carbs,
+            fat100 = fat,
+            proteins100 = proteins,
+            sugars100 = sugars,
+            saturatedFat100 = satFat,
+            fiber100 = fiber,
+            sodium100 = sodiumMg
+        )
     }
 
     private fun JsonObject.firstBrandOrNull(): String? {

@@ -383,6 +383,16 @@ class DataExportManager @Inject constructor(
                     zip.write(customJson.toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
+                com.example.nutritracker.feature.meal.PersonalPortions.exportJson(ctx)?.let { portionsJson ->
+                    zip.putNextEntry(ZipEntry("personal_portions.json"))
+                    zip.write(portionsJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+                com.example.nutritracker.feature.meal.PersonalBarcodes.exportJson(ctx)?.let { barcodesJson ->
+                    zip.putNextEntry(ZipEntry("personal_barcodes.json"))
+                    zip.write(barcodesJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
             }
         }
     }
@@ -433,11 +443,25 @@ class DataExportManager @Inject constructor(
         var imgSkipped = 0
         var customRefImported = 0
         if (scope.includeDiet) {
-            entries["custom_food_ref.json"]?.toString(Charsets.UTF_8)?.let { customJson ->
-                context?.let { ctx ->
+            context?.let { ctx ->
+                entries["custom_food_ref.json"]?.toString(Charsets.UTF_8)?.let { customJson ->
                     customRefImported = com.example.nutritracker.feature.meal.FoodReferenceDb.importCustomJson(
                         ctx,
                         customJson,
+                        merge = scope.skipDuplicateRecords
+                    )
+                }
+                entries["personal_portions.json"]?.toString(Charsets.UTF_8)?.let { portionsJson ->
+                    com.example.nutritracker.feature.meal.PersonalPortions.importJson(
+                        ctx,
+                        portionsJson,
+                        merge = scope.skipDuplicateRecords
+                    )
+                }
+                entries["personal_barcodes.json"]?.toString(Charsets.UTF_8)?.let { barcodesJson ->
+                    com.example.nutritracker.feature.meal.PersonalBarcodes.importJson(
+                        ctx,
+                        barcodesJson,
                         merge = scope.skipDuplicateRecords
                     )
                 }

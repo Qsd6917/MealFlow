@@ -57,6 +57,7 @@ fun FoodLibraryScreen(
     var editingRecipe by remember { mutableStateOf<RecipeWithIngredients?>(null) }
     var showCreateRecipe by remember { mutableStateOf(false) }
     var showRefImportDialog by remember { mutableStateOf(false) }
+    var showPortionsDialog by remember { mutableStateOf(false) }
     var refDbTick by remember { mutableIntStateOf(0) }
     var selectedRefCategory by remember { mutableStateOf<String?>(null) }
     val refCategories = remember(refDbTick) { FoodReferenceDb.categories(limit = 20) }
@@ -107,6 +108,9 @@ fun FoodLibraryScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showPortionsDialog = true }) {
+                        Icon(Icons.Filled.Straighten, tr("我的容器校准", "My Containers"))
+                    }
                     IconButton(onClick = { showRefImportDialog = true }) {
                         Icon(Icons.Filled.FileUpload, tr("导入参考库", "Import Reference"))
                     }
@@ -342,6 +346,10 @@ fun FoodLibraryScreen(
             },
             dismissButton = { TextButton(onClick = { logMealTarget = null }) { Text(tr("取消", "Cancel")) } }
         )
+    }
+
+    if (showPortionsDialog) {
+        PersonalPortionsDialog(onDismiss = { showPortionsDialog = false })
     }
 
     if (showRefImportDialog) {
@@ -750,5 +758,100 @@ private fun RecipeEditorDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr("取消", "Cancel")) } },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    )
+}
+
+@Composable
+private fun PersonalPortionsDialog(
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    val items = remember(tick) { PersonalPortions.getAll() }
+    var foodName by remember { mutableStateOf("") }
+    var unit by remember { mutableStateOf("碗") }
+    var amountStr by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("我的容器校准", "My Container Calibration")) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    tr("校准后，清单导入会优先使用你设置的克重/毫升。", "Calibrated values override default estimates in import."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = foodName,
+                        onValueChange = { foodName = it },
+                        label = { Text(tr("食物", "Food")) },
+                        placeholder = { Text("米饭") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1.3f)
+                    )
+                    OutlinedTextField(
+                        value = unit,
+                        onValueChange = { unit = it },
+                        label = { Text(tr("单位", "Unit")) },
+                        placeholder = { Text("碗") },
+                        singleLine = true,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                    OutlinedTextField(
+                        value = amountStr,
+                        onValueChange = { amountStr = it },
+                        label = { Text("g/ml") },
+                        placeholder = { Text("165") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Button(
+                    onClick = {
+                        val amt = amountStr.toDoubleOrNull()
+                        if (foodName.isNotBlank() && unit.isNotBlank() && amt != null && amt > 0) {
+                            PersonalPortions.upsert(context, PersonalPortion(foodName.trim(), unit.trim(), amt))
+                            foodName = ""
+                            amountStr = ""
+                            tick++
+                        }
+                    },
+                    enabled = foodName.isNotBlank() && unit.isNotBlank() && (amountStr.toDoubleOrNull() ?: 0.0) > 0,
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text(tr("保存校准", "Save Calibration")) }
+
+                if (items.isNotEmpty()) {
+                    HorizontalDivider()
+                    items.forEach { p ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${p.foodName} · 1${p.unit} = ${IngredientParser.fmt(p.amount)} g",
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            IconButton(
+                                onClick = {
+                                    PersonalPortions.remove(context, p.foodName, p.unit)
+                                    tick++
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Filled.DeleteOutline, tr("删除", "Delete"), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("完成", "Done")) } }
     )
 }

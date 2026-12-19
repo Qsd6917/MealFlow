@@ -161,8 +161,29 @@ class AddMealViewModel @Inject constructor(
         _offLoading.value = true
         _offError.value = null
         _offSearched.value = true
+        val digitsOnly = q.all { it.isDigit() } && q.length in 8..14
         offSearchJob = viewModelScope.launch {
             try {
+                if (digitsOnly) {
+                    PersonalBarcodes.load(appContext)
+                    val cached = PersonalBarcodes.lookup(q)
+                    if (cached != null) {
+                        _offResults.value = listOf(cached)
+                        return@launch
+                    }
+                    val remote = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        OpenFoodFactsClient.lookupBarcode(http, q)
+                    }
+                    if (_searchQuery.value.trim() == q) {
+                        if (remote != null) {
+                            PersonalBarcodes.save(appContext, q, remote)
+                            _offResults.value = listOf(remote)
+                        } else {
+                            _offResults.value = emptyList()
+                        }
+                    }
+                    return@launch
+                }
                 val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     OpenFoodFactsClient.search(http, q)
                 }
@@ -179,6 +200,15 @@ class AddMealViewModel @Inject constructor(
                 if (_searchQuery.value.trim() == q) {
                     _offLoading.value = false
                 }
+            }
+        }
+    }
+
+    fun saveLabelFood(meal: Meal, barcode: String? = null) {
+        viewModelScope.launch {
+            mealRepo.upsert(meal.copy(id = 0L))
+            if (!barcode.isNullOrBlank()) {
+                PersonalBarcodes.save(appContext, barcode, meal)
             }
         }
     }

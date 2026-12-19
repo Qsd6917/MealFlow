@@ -1,5 +1,11 @@
 # 食序变更历史
 
+## 2026-12-19 · 1.6.0 P2 · 容器校准、营养成分表、条码闭环与参考库扩充
+
+- **个人容器校准**：新增 `PersonalPortions`（`personal_portions.json`）及「食物库」顶栏校准弹窗，优先覆盖默认份量估算，纳入 `DataExportManager` ZIP 备份与合并恢复。
+- **包装营养成分表解析与条码闭环**：新增 `NutritionLabelParser` 与 `PersonalBarcodes`（`personal_barcodes.json`），`OpenFoodFactsClient.lookupBarcode` 对接 `v2/product` 接口；「常用」页输入 8–14 位条码未命中时直接引导粘贴营养表并绑定保存。
+- **离线参考库扩充（仅本地 `.gitignore`）**：合并台湾 FDA 官方开放食品营养成分资料集（`InfoId=20`，去重净增 2,184 条），本机 `food_ref.json` 达 **6,378 条**（713.8 KB）。
+
 ## 2026-12-19 · 1.6.0 P0/P1 · 食物库与智能记餐升级
 
 - **统一查询优先级与中文别名字典**：新增 `IngredientParser.resolveFood`（`输入标注 > 个人食物库（收藏优先） > 参考食物库 > pantry 离线兜底`），统一清单导入与「常用」搜索规则；`FoodReferenceDb` 内置 23 组常用别名及高频拼音/首字母映射。
