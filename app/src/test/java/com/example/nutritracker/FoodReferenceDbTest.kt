@@ -146,4 +146,22 @@ class FoodReferenceDbTest {
         assertEquals(42.0, picked!!.energyKcal100, 0.01)
         assertEquals("个人食物库", source)
     }
+
+    @Test
+    fun categoriesAndBrowseByCategoryWork() {
+        FoodReferenceDb.setForTest(
+            listOf(
+                FoodRefEntry(n = "香菇（鲜）", c = "菌菇", k = 26.0),
+                FoodRefEntry(n = "白玉菇", c = "菌菇", k = 27.0),
+                FoodRefEntry(n = "鸡胸脯肉", c = "肉类", k = 118.0)
+            )
+        )
+        val cats = FoodReferenceDb.categories()
+        assertEquals("菌菇" to 2, cats[0])
+        assertEquals("肉类" to 1, cats[1])
+
+        assertEquals(2, FoodReferenceDb.browseByCategory("菌菇", "").size)
+        assertEquals(1, FoodReferenceDb.browseByCategory("肉类", "jxr").size)
+        assertTrue(FoodReferenceDb.browseByCategory("菌菇", "jxr").isEmpty())
+    }
 }

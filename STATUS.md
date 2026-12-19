@@ -9,6 +9,7 @@
   - **统一食物查询与别名字典（P0/P1）**：清单导入与「常用」搜索框统一走 `IngredientParser.resolveFood` / `FoodReferenceDb.expandAliases`（优先级：`输入标注 > 个人食物库（收藏优先） > 参考食物库 > 内置 pantry 离线兜底`）；内置 23 组中文常用别名与高频全拼/首字母检索（如 `jxr`→`鸡胸脯肉`、`xhs`→`番茄`、`xlh`→`西兰花`）。
   - **鲜/干/生/熟高差提示与一键切换 chip（P0/P1）**：`FoodReferenceDb.findAmbiguityCandidates` 检测 `香菇`/`木耳`/`银耳`/`虾仁`/`腐竹`/`海带` 等高差条目，解析未填包装标注时提示 `注意鲜/干差异`，展开 `IngredientCard` 可通过 `FlowRow` 快捷 chip 一键切换。
   - **常用非标准份量换算（P1）**：`IngredientParser` 新增 `commonPortions` / `estimatePortionGrams`（支持 `个/枚/颗/根/碗/片/盒/块/只/粒/茶匙/汤匙/小勺/大勺/勺`），备注标明 `按每<单位>约 X g`。
+  - **参考库分类浏览（P1）**：`FoodLibraryScreen` 新增第 3 个标签页 `参考库`（`个人` / `食谱` / `参考库`），支持按分类 `FilterChip` 浏览并复用别名/拼音检索；`FoodLibraryViewModel.logMeal` 自动兼容 `id == 0L` 参考条目入库。
   - **自定义参考库备份恢复（P0）**：`DataExportManager` 导出 ZIP 时打包 `custom_food_ref.json`，导入时按 `ImportScope.includeDiet` 与 `skipDuplicateRecords` 合并恢复，兼容旧备份。
   - **首页日期切换**：`HomeViewModel` 新增 `selectedDateOverride` / `realToday` / `isToday` / `shiftDate` / `goToToday`；`HomeScreen` 顶栏改为 `‹  M月D日  ›` 切换器（今天禁用 `›`，点日期仍进日记页），查看历史日期时显示 `M月D日饮食` 与「回今天」，且不覆盖今日目标快照。
   - **Open Food Facts 在线搜索**：新增 `OpenFoodFactsClient`，对接新版 `https://search.openfoodfacts.org/search`（旧 `cgi/search.pl` 实测返回 `HTTP 503`），兼容 `hits` 数组、`brands` 数组标签前缀剥离、`energy-kj_100g` 与钠/盐单位换算；零新增依赖、零 APK 体积膨胀。

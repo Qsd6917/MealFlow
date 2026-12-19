@@ -58,6 +58,11 @@ fun FoodLibraryScreen(
     var showCreateRecipe by remember { mutableStateOf(false) }
     var showRefImportDialog by remember { mutableStateOf(false) }
     var refDbTick by remember { mutableIntStateOf(0) }
+    var selectedRefCategory by remember { mutableStateOf<String?>(null) }
+    val refCategories = remember(refDbTick) { FoodReferenceDb.categories(limit = 20) }
+    val refItems = remember(refDbTick, selectedRefCategory, query) {
+        FoodReferenceDb.browseByCategory(selectedRefCategory, query, limit = 80)
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -125,14 +130,23 @@ fun FoodLibraryScreen(
                 .padding(padding)
         ) {
             TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text(tr("食物库 (${meals.size})", "Foods (${meals.size})")) })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(tr("自制食谱 (${recipes.size})", "Recipes (${recipes.size})")) })
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text(tr("个人 (${meals.size})", "Mine (${meals.size})")) })
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text(tr("食谱 (${recipes.size})", "Recipes (${recipes.size})")) })
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text(tr("参考库", "Ref DB")) })
             }
 
             OutlinedTextField(
                 value = query,
                 onValueChange = { vm.setQuery(it) },
-                placeholder = { Text(if (selectedTab == 0) tr("搜索食物名称...", "Search foods...") else tr("搜索食谱...", "Search recipes...")) },
+                placeholder = {
+                    Text(
+                        when (selectedTab) {
+                            0 -> tr("搜索个人食物...", "Search saved foods...")
+                            1 -> tr("搜索食谱...", "Search recipes...")
+                            else -> tr("搜索参考库（支持别名/拼音如 jxr）...", "Search reference DB...")
+                        }
+                    )
+                },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
@@ -188,7 +202,7 @@ fun FoodLibraryScreen(
                         }
                     }
                 }
-            } else {
+            } else if (selectedTab == 1) {
                 if (recipes.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,6 +228,71 @@ fun FoodLibraryScreen(
                                 onEdit = { editingRecipe = recipe },
                                 onDelete = { vm.deleteRecipe(recipe.recipe.id) }
                             )
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Dimens.ContentPadding),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedRefCategory == null,
+                        onClick = { selectedRefCategory = null },
+                        label = { Text(tr("全部", "All")) }
+                    )
+                    refCategories.forEach { (cat, count) ->
+                        FilterChip(
+                            selected = selectedRefCategory == cat,
+                            onClick = { selectedRefCategory = if (selectedRefCategory == cat) null else cat },
+                            label = { Text("$cat ($count)") }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                if (refItems.isEmpty()) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(tr("暂无匹配参考食物", "No matching reference foods"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                } else {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = Dimens.ContentPadding, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(refItems, key = { "ref_${it.name}" }) { refMeal ->
+                            Surface(
+                                onClick = { logMealTarget = refMeal },
+                                shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(refMeal.name, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            tr(
+                                                "每100g：${UnitCalc.formatEnergy(refMeal.energyKcal100, useKj)} · 蛋 ${refMeal.proteins100}g · 碳 ${refMeal.carbohydrates100}g · 脂 ${refMeal.fat100}g",
+                                                "Per 100g: ${UnitCalc.formatEnergy(refMeal.energyKcal100, useKj)} · P ${refMeal.proteins100}g · C ${refMeal.carbohydrates100}g · F ${refMeal.fat100}g"
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Filled.AddCircleOutline,
+                                        contentDescription = tr("记录", "Log"),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                         }
                     }
                 }

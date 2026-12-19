@@ -122,10 +122,16 @@ class FoodLibraryViewModel @Inject constructor(
     fun logMeal(meal: Meal, grams: Double, type: IntakeType) {
         if (grams <= 0.0) return
         viewModelScope.launch {
+            val resolvedMealId = if (meal.id > 0L) {
+                meal.id
+            } else {
+                val existing = allLibraryMeals.value.firstOrNull { !it.isArchived && it.name == meal.name }
+                existing?.id ?: mealRepo.upsert(meal.copy(id = 0L))
+            }
             val offset = settingsRepo.dayBoundaryMinutes.first()
             val logicalToday = dayBoundaryCalc.currentLogicalDay(offset)
             val dt = if (targetDate == logicalToday) LocalDateTime.now() else targetDate.atTime(12, 0)
-            intakeRepo.upsert(Intake(mealId = meal.id, intakeType = type, amount = grams, dateTime = dt))
+            intakeRepo.upsert(Intake(mealId = resolvedMealId, intakeType = type, amount = grams, dateTime = dt))
             trackedDayRepo.saveGoalSnapshot(targetDate, 0.0, 0.0, 0.0, 0.0)
             NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
             _toastEvent.emit(

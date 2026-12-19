@@ -343,6 +343,36 @@ object FoodReferenceDb {
         return if (maxKcal - minKcal >= 40.0) hits else emptyList()
     }
 
+    fun categories(limit: Int = 20): List<Pair<String, Int>> {
+        if (entries.isEmpty()) return emptyList()
+        return entries
+            .groupBy { it.c.trim().ifEmpty { "其他" } }
+            .map { (cat, list) -> cat to list.size }
+            .sortedByDescending { it.second }
+            .take(limit)
+    }
+
+    fun browseByCategory(category: String?, query: String, limit: Int = 80): List<Meal> {
+        if (entries.isEmpty()) return emptyList()
+        val cat = category?.trim().orEmpty()
+        val pool = if (cat.isEmpty()) entries else entries.filter { it.c.trim().ifEmpty { "其他" } == cat }
+        val q = query.trim()
+        if (q.isEmpty()) {
+            return pool.take(limit).map { it.toMeal() }
+        }
+        val terms = expandAliases(q)
+        return pool.mapNotNull { e ->
+            val bestScore = terms.mapIndexed { idx, term ->
+                val raw = matchScore(e, term)
+                if (raw <= 0) 0 else if (idx == 0) raw else (raw - 5).coerceAtLeast(1)
+            }.maxOrNull() ?: 0
+            if (bestScore > 0) e to bestScore else null
+        }
+            .sortedWith(compareByDescending<Pair<FoodRefEntry, Int>> { it.second }.thenBy { it.first.n.length })
+            .take(limit)
+            .map { it.first.toMeal() }
+    }
+
     fun search(query: String, limit: Int = 20): List<Meal> {
         val q = query.trim()
         if (q.isEmpty() || entries.isEmpty()) return emptyList()

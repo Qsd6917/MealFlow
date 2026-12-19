@@ -6,6 +6,7 @@
 - **鲜/干高差提示与一键切换**：新增 `FoodReferenceDb.findAmbiguityCandidates` 检测高差条目（如香菇、木耳、虾仁），在 `IngredientSheet` 展开卡片时提供 `FlowRow` 快捷切换 chip。
 - **常用非标准份量换算**：`IngredientParser` 扩展 `根/盒/碗/片/茶匙/汤匙` 等单位与 `commonPortions` 参考克重表（别名感知）。
 - **数据安全**：`DataExportManager` 纳入 `custom_food_ref.json` 的 ZIP 备份与合并恢复。
+- **参考库分类浏览**：`FoodLibraryScreen` 新增 `参考库` 标签页与横向分类 `FilterChip`（`FoodReferenceDb.categories` / `browseByCategory`），`FoodLibraryViewModel.logMeal` 自动复用或入库 `id == 0L` 的参考条目。
 
 ## 2026-12-19 · 1.5.0（8）
 
