@@ -99,9 +99,17 @@ class AddMealViewModel @Inject constructor(
         val q = query.trim()
         if (q.isEmpty()) emptyList()
         else {
-            val local = (meals + IngredientParser.pantry).filter { it.name.contains(q, ignoreCase = true) }
+            val terms = FoodReferenceDb.expandAliases(q)
+            val personal = meals
+                .filter { m -> terms.any { m.name.contains(it, ignoreCase = true) } }
+                .sortedWith(
+                    compareByDescending<Meal> { it.isFavorite }
+                        .thenByDescending { m -> terms.any { m.name.equals(it, ignoreCase = true) } }
+                        .thenBy { it.name.length }
+                )
             val ref = FoodReferenceDb.search(q, limit = 20)
-            (local + ref).distinctBy { it.name }.take(25)
+            val fallback = IngredientParser.pantry.filter { m -> terms.any { m.name.contains(it, ignoreCase = true) } }
+            (personal + ref + fallback).distinctBy { it.name }.take(25)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 

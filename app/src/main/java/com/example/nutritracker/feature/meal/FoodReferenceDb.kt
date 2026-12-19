@@ -174,6 +174,38 @@ object FoodReferenceDb {
         return parsed.size
     }
 
+    fun exportCustomJson(context: Context): String? {
+        load(context)
+        val file = File(context.filesDir, CUSTOM_FILE_NAME)
+        return synchronized(this) {
+            when {
+                customEntries.isNotEmpty() -> Gson().toJson(customEntries)
+                file.exists() -> runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+                else -> null
+            }
+        }
+    }
+
+    fun importCustomJson(context: Context, json: String, merge: Boolean = true): Int {
+        load(context)
+        val parsed = runCatching { parseJsonEntries(json) }.getOrDefault(emptyList())
+        if (parsed.isEmpty()) return 0
+        synchronized(this) {
+            val map = LinkedHashMap<String, FoodRefEntry>()
+            if (merge) {
+                customEntries.forEach { if (it.n.isNotBlank()) map[it.n] = it }
+                parsed.forEach { if (it.n.isNotBlank() && it.n !in map) map[it.n] = it }
+            } else {
+                customEntries.forEach { if (it.n.isNotBlank()) map[it.n] = it }
+                parsed.forEach { if (it.n.isNotBlank()) map[it.n] = it }
+            }
+            customEntries = map.values.toList()
+            File(context.filesDir, CUSTOM_FILE_NAME).writeText(Gson().toJson(customEntries), Charsets.UTF_8)
+            rebuildMerged()
+        }
+        return parsed.size
+    }
+
     fun clearCustom(context: Context) {
         synchronized(this) {
             customEntries = emptyList()
@@ -189,31 +221,138 @@ object FoodReferenceDb {
         loaded = true
     }
 
+    private val aliasGroups: List<List<String>> = listOf(
+        listOf("鸡胸脯肉", "鸡胸肉", "鸡大胸", "鸡胸"),
+        listOf("番茄", "西红柿", "洋柿子"),
+        listOf("马铃薯", "土豆", "洋芋", "山药蛋"),
+        listOf("西兰花", "绿花菜", "青花菜", "绿花椰菜"),
+        listOf("香菇", "冬菇", "花菇"),
+        listOf("黑木耳", "木耳", "云耳"),
+        listOf("小白菜", "青菜", "上海青", "油菜"),
+        listOf("黄瓜", "青瓜"),
+        listOf("甘薯", "红薯", "地瓜", "番薯"),
+        listOf("花生仁", "花生米", "花生"),
+        listOf("鸡蛋", "土鸡蛋", "草鸡蛋", "鲜鸡蛋"),
+        listOf("小葱", "香葱", "细葱"),
+        listOf("大蒜", "蒜瓣", "蒜头"),
+        listOf("豆腐", "老豆腐", "北豆腐"),
+        listOf("内酯豆腐", "嫩豆腐", "南豆腐"),
+        listOf("菠菜", "波棱菜"),
+        listOf("包菜", "卷心菜", "圆白菜", "甘蓝"),
+        listOf("生菜", "叶用莴苣"),
+        listOf("茄子", "长茄子", "圆茄子"),
+        listOf("玉米", "甜玉米", "棒子"),
+        listOf("牛奶", "纯牛奶", "鲜牛奶"),
+        listOf("牛肉", "瘦牛肉", "黄牛肉"),
+        listOf("猪肉", "猪瘦肉", "里脊肉")
+    )
+
+    private val aliasIndex: Map<String, List<String>> = buildMap {
+        aliasGroups.forEach { group ->
+            group.forEach { term ->
+                put(term, group)
+            }
+        }
+    }
+
+    private val highVarianceKeywords: Set<String> = setOf(
+        "香菇", "木耳", "银耳", "虾仁", "腐竹", "海带", "粉丝", "粉条", "竹笋", "紫菜", "黄花菜"
+    )
+
+    private val pinyinHints: Map<String, List<String>> = mapOf(
+        "jxr" to listOf("鸡胸脯肉", "鸡胸肉"), "jixiongrou" to listOf("鸡胸脯肉", "鸡胸肉"), "jixiongpurou" to listOf("鸡胸脯肉"),
+        "xhs" to listOf("番茄", "西红柿"), "xihongshi" to listOf("番茄", "西红柿"), "fq" to listOf("番茄"), "fanqie" to listOf("番茄"),
+        "xlh" to listOf("西兰花"), "xilanhua" to listOf("西兰花"),
+        "td" to listOf("马铃薯", "土豆"), "tudou" to listOf("马铃薯", "土豆"), "malingshu" to listOf("马铃薯"),
+        "xg" to listOf("香菇"), "xianggu" to listOf("香菇"),
+        "me" to listOf("黑木耳", "木耳"), "muer" to listOf("黑木耳", "木耳"),
+        "jd" to listOf("鸡蛋"), "jidan" to listOf("鸡蛋"),
+        "nn" to listOf("牛奶"), "niunai" to listOf("牛奶"),
+        "mf" to listOf("米饭"), "mifan" to listOf("米饭"),
+        "df" to listOf("豆腐", "内酯豆腐"), "doufu" to listOf("豆腐", "内酯豆腐"), "nzdf" to listOf("内酯豆腐"), "neizhidoufu" to listOf("内酯豆腐"),
+        "xr" to listOf("虾仁"), "xiaren" to listOf("虾仁"),
+        "pg" to listOf("苹果"), "pingguo" to listOf("苹果"),
+        "xj" to listOf("香蕉"), "xiangjiao" to listOf("香蕉"),
+        "nr" to listOf("牛肉"), "niurou" to listOf("牛肉"),
+        "zr" to listOf("猪肉"), "zhurou" to listOf("猪肉"),
+        "bc" to listOf("菠菜"), "bocai" to listOf("菠菜"),
+        "hg" to listOf("黄瓜"), "huanggua" to listOf("黄瓜"),
+        "ym" to listOf("玉米"), "yumi" to listOf("玉米"),
+        "hs" to listOf("甘薯", "红薯"), "hongshu" to listOf("甘薯", "红薯"),
+        "wwc" to listOf("娃娃菜"), "wawacai" to listOf("娃娃菜"),
+        "dj" to listOf("豆浆"), "doujiang" to listOf("豆浆"),
+        "mt" to listOf("馒头"), "mantou" to listOf("馒头"),
+        "bz" to listOf("包子"), "baozi" to listOf("包子"),
+        "jz" to listOf("饺子"), "jiaozi" to listOf("饺子"),
+        "byg" to listOf("白玉菇"), "baiyugu" to listOf("白玉菇")
+    )
+
+    fun expandAliases(query: String): List<String> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val lower = q.lowercase()
+        val pinyinExpanded = pinyinHints[lower]
+            ?: if (lower.length >= 2 && lower.all { it in 'a'..'z' }) {
+                pinyinHints.filterKeys { it.startsWith(lower) }.values.flatten()
+            } else emptyList()
+        val seed = (listOf(q) + pinyinExpanded).distinct()
+        return buildList {
+            seed.forEach { term ->
+                add(term)
+                aliasIndex[term]?.forEach { alias -> add(alias) }
+            }
+        }.distinct()
+    }
+
+    fun isHighVarianceFood(name: String): Boolean {
+        val n = name.trim()
+        return highVarianceKeywords.any { n.contains(it) }
+    }
+
     fun findExactOrBest(query: String): Meal? {
         val q = query.trim()
         if (q.isEmpty() || entries.isEmpty()) return null
+        val terms = expandAliases(q)
 
-        entries.firstOrNull { it.n == q }?.let { return it.toMeal() }
-
-        val baseMatches = entries.filter { it.b == q }
-        if (baseMatches.isNotEmpty()) {
-            return pickPreferred(baseMatches).toMeal()
+        for (term in terms) {
+            entries.firstOrNull { it.n == term }?.let { return it.toMeal() }
         }
-
-        val aliasMatches = entries.filter { it.a?.any { alias -> alias == q } == true }
-        if (aliasMatches.isNotEmpty()) {
-            return pickPreferred(aliasMatches).toMeal()
+        for (term in terms) {
+            val baseMatches = entries.filter { it.b == term }
+            if (baseMatches.isNotEmpty()) {
+                return pickPreferred(baseMatches).toMeal()
+            }
+        }
+        for (term in terms) {
+            val aliasMatches = entries.filter { it.a?.any { alias -> alias == term } == true }
+            if (aliasMatches.isNotEmpty()) {
+                return pickPreferred(aliasMatches).toMeal()
+            }
         }
 
         return null
     }
 
+    fun findAmbiguityCandidates(name: String, limit: Int = 5): List<Meal> {
+        val q = name.trim()
+        if (q.isEmpty() || !isHighVarianceFood(q)) return emptyList()
+        val hits = search(q, limit = limit)
+        if (hits.size < 2) return emptyList()
+        val minKcal = hits.minOf { it.energyKcal100 }
+        val maxKcal = hits.maxOf { it.energyKcal100 }
+        return if (maxKcal - minKcal >= 40.0) hits else emptyList()
+    }
+
     fun search(query: String, limit: Int = 20): List<Meal> {
         val q = query.trim()
         if (q.isEmpty() || entries.isEmpty()) return emptyList()
+        val terms = expandAliases(q)
         val matched = entries.mapNotNull { e ->
-            val score = matchScore(e, q)
-            if (score > 0) e to score else null
+            val bestScore = terms.mapIndexed { idx, term ->
+                val raw = matchScore(e, term)
+                if (raw <= 0) 0 else if (idx == 0) raw else (raw - 5).coerceAtLeast(1)
+            }.maxOrNull() ?: 0
+            if (bestScore > 0) e to bestScore else null
         }
         return matched
             .sortedWith(compareByDescending<Pair<FoodRefEntry, Int>> { it.second }.thenBy { it.first.n.length })
@@ -225,6 +364,7 @@ object FoodReferenceDb {
         return list.firstOrNull { it.n.contains("代表值") }
             ?: list.firstOrNull { it.n.contains("（鲜）") || it.n.contains("鲜") }
             ?: list.firstOrNull { it.n.contains("蒸") || it.n.contains("熟") }
+            ?: list.filterNot { it.n.contains("（干）") || it.n.contains("干制") }.minByOrNull { it.n.length }
             ?: list.minBy { it.n.length }
     }
 

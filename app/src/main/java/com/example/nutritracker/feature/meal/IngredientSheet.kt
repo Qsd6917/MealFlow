@@ -149,6 +149,44 @@ private fun IngredientCard(row: IngredientDraft, enabled:Boolean, change:(Ingred
                 }
             }
             Text(row.note, style=MaterialTheme.typography.labelSmall, color=colors.onSurfaceVariant)
+            val candidates = remember(row.name, row.note) {
+                if (row.note.contains("输入标注") || row.note.contains("个人食物库")) emptyList()
+                else FoodReferenceDb.findAmbiguityCandidates(row.name, limit = 4)
+            }
+            if (candidates.isNotEmpty()) {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
+                ) {
+                    candidates.forEach { candidate ->
+                        val selected = row.food?.name == candidate.name
+                        FilterChip(
+                            selected = selected,
+                            enabled = enabled,
+                            onClick = {
+                                change(
+                                    row.copy(
+                                        energy = IngredientParser.fmt(candidate.energyKcal100),
+                                        kj = false,
+                                        whole = false,
+                                        food = candidate,
+                                        note = "参考食物库 · ${candidate.name}"
+                                    )
+                                )
+                            },
+                            label = {
+                                Text(
+                                    "${candidate.name.take(8)} ${IngredientParser.fmt(candidate.energyKcal100)}",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
+                }
+            }
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 val keyboard = KeyboardOptions(keyboardType=KeyboardType.Decimal)
                 OutlinedTextField(row.grams, { change(row.copy(grams=it,note="手动调整")) },

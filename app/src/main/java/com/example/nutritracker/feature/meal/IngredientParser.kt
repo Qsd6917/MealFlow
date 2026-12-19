@@ -41,7 +41,7 @@ object IngredientParser {
     private val label = Regex("""(每(?:百|100)\s*(?:克|g|ml)|总计|共|整份|热量)?\s*[:：]?\s*($number)\s*(千焦|千卡|大卡|kcal|kj)(?:\s*/\s*(?:100\s*(?:克|g|ml)|百克|克|g))?""", RegexOption.IGNORE_CASE)
     private val perHundredHint = Regex("""(?:每\s*(?:百|100)\s*(?:克|g|ml)|/\s*100\s*(?:g|克|ml)|kcal\s*/\s*100\s*g|kj\s*/\s*100\s*g)""", RegexOption.IGNORE_CASE)
     private val perSingleGramHint = Regex("""($number)\s*(千焦|千卡|大卡|kcal|kj)\s*/\s*(?:g|克)""", RegexOption.IGNORE_CASE)
-    private val qty = Regex("""适量|若干|少许|($number|[一二两三四五六七八九十半]+)\s*(公斤|千克|kg|毫升|ml|克|g|个|枚|只|颗|片|勺|碗|份|杯|袋|瓶|升|l|斤|两)""",RegexOption.IGNORE_CASE)
+    private val qty = Regex("""适量|若干|少许|($number|[一二两三四五六七八九十半]+)\s*(公斤|千克|kg|毫升|ml|克|g|茶匙|汤匙|小勺|大勺|个|枚|只|颗|根|片|块|粒|勺|碗|盒|份|杯|袋|瓶|升|l|斤|两)""",RegexOption.IGNORE_CASE)
     private val chinese = mapOf("半" to .5,"两" to 2.0) + "一二三四五六七八九十".mapIndexed { i,c -> c.toString() to (i+1).toDouble() }
     private val dishHeaderRegex = Regex("""^(?:菜名|菜品|菜谱|名称)\s*[：:]\s*(.+)$""")
     private val metaLineRegex = Regex("""^(?:食材(?:及对应热量|清单|列表)?|配料|原料|用料|主料|辅料|调料|做法|步骤|整道菜总热量|总热量|热量总计|合计|总计|小计|数据来源|参考来源|营养来源|备注|说明|提示|温馨提示|注意)\s*[：:]?.*$""")
@@ -60,6 +60,62 @@ object IngredientParser {
         ref("苹果",52.0,.3,13.8,.2)
     )
     fun fmt(v: Double) = v.toString().removeSuffix(".0")
+
+    private val commonPortions: Map<Pair<String, String>, Double> = mapOf(
+        ("鸡蛋" to "个") to 50.0, ("鸡蛋" to "枚") to 50.0,
+        ("苹果" to "个") to 180.0, ("苹果" to "颗") to 180.0,
+        ("香蕉" to "根") to 100.0, ("香蕉" to "个") to 100.0,
+        ("橙子" to "个") to 150.0, ("橙子" to "颗") to 150.0,
+        ("橘子" to "个") to 100.0, ("橘子" to "颗") to 100.0,
+        ("番茄" to "个") to 150.0, ("番茄" to "颗") to 150.0,
+        ("黄瓜" to "根") to 200.0,
+        ("玉米" to "根") to 200.0,
+        ("马铃薯" to "个") to 180.0,
+        ("甘薯" to "个") to 180.0, ("甘薯" to "根") to 180.0,
+        ("紫薯" to "个") to 150.0, ("紫薯" to "根") to 150.0,
+        ("米饭" to "碗") to 150.0,
+        ("粥" to "碗") to 250.0, ("燕麦粥" to "碗") to 250.0,
+        ("面包" to "片") to 35.0, ("全麦面包" to "片") to 35.0, ("吐司" to "片") to 35.0,
+        ("内酯豆腐" to "盒") to 300.0, ("豆腐" to "盒") to 300.0,
+        ("鸡胸脯肉" to "块") to 150.0, ("鸡胸脯肉" to "片") to 100.0,
+        ("馒头" to "个") to 100.0, ("包子" to "个") to 100.0,
+        ("饺子" to "个") to 20.0, ("饺子" to "只") to 20.0,
+        ("馄饨" to "个") to 15.0, ("馄饨" to "只") to 15.0,
+        ("核桃" to "颗") to 5.0, ("核桃" to "个") to 5.0, ("核桃" to "粒") to 5.0,
+        ("巴旦木" to "颗") to 1.2, ("巴旦木" to "粒") to 1.2,
+        ("杏仁" to "颗") to 1.2, ("杏仁" to "粒") to 1.2,
+        ("食用油" to "茶匙") to 4.5, ("食用油" to "小勺") to 4.5, ("食用油" to "汤匙") to 10.0, ("食用油" to "大勺") to 10.0, ("食用油" to "勺") to 10.0,
+        ("橄榄油" to "茶匙") to 4.5, ("橄榄油" to "小勺") to 4.5, ("橄榄油" to "汤匙") to 10.0, ("橄榄油" to "大勺") to 10.0, ("橄榄油" to "勺") to 10.0
+    )
+
+    private val portionUnitSet = setOf("个", "枚", "颗", "根", "碗", "片", "盒", "块", "只", "粒", "茶匙", "汤匙", "小勺", "大勺", "勺")
+
+    fun estimatePortionGrams(name: String, unit: String): Double? {
+        val terms = FoodReferenceDb.expandAliases(name)
+        for (term in terms) {
+            commonPortions[term to unit]?.let { return it }
+        }
+        return null
+    }
+
+    fun resolveFood(name: String, library: List<Meal> = emptyList()): Pair<Meal?, String?> {
+        val q = name.trim()
+        if (q.isEmpty()) return null to null
+        val terms = FoodReferenceDb.expandAliases(q)
+        val activeLibrary = library.filterNot { it.isArchived }
+        for (term in terms) {
+            val matches = activeLibrary.filter { it.name == term }
+            if (matches.isNotEmpty()) {
+                val chosen = matches.firstOrNull { it.isFavorite } ?: matches.first()
+                return chosen to "个人食物库"
+            }
+        }
+        FoodReferenceDb.findExactOrBest(q)?.let { return it to "参考食物库" }
+        for (term in terms) {
+            pantry.find { it.name == term }?.let { return it to "离线兜底" }
+        }
+        return null to null
+    }
 
     fun parseStructured(text: String, library: List<Meal> = emptyList()): ParsedInput {
         val normalizedText = Normalizer.normalize(text, Normalizer.Form.NFKC).trim()
@@ -161,8 +217,8 @@ object IngredientParser {
         val name = explicitName.ifBlank { fallbackName }.trim()
         if (name.isBlank()) return null
 
-        val known = library.firstOrNull { it.name == name && !it.isArchived }
-        val food = known ?: pantry.find { it.name == name } ?: FoodReferenceDb.findExactOrBest(name)
+        val (food, foodSourceLabel) = resolveFood(name, library)
+        val known = food?.takeIf { foodSourceLabel == "个人食物库" }
         val multiplier = when (unit) {
             "g", "克" -> 1.0
             "ml", "毫升" -> if (normalizedDetail.contains("每100ml") || perHundredMatch != null || totalEnergyMatch != null) 1.0 else null
@@ -170,8 +226,8 @@ object IngredientParser {
             "kg", "公斤", "千克" -> 1000.0
             "斤" -> 500.0
             "两" -> 50.0
-            "个", "枚" -> if (name == "鸡蛋") 50.0 else null
             "份" -> known?.portionGrams
+            in portionUnitSet -> estimatePortionGrams(name, unit)
             else -> null
         }
         val grams = if (n != null && multiplier != null) fmt(n * multiplier) else ""
@@ -212,16 +268,18 @@ object IngredientParser {
         val note = listOfNotNull(
             when {
                 grams.isBlank() -> (q?.value ?: "未称重") + " · 请补克重"
-                unit in listOf("个", "枚") -> "按每个约 50 g"
+                unit in portionUnitSet && multiplier != null -> "按每${unit}约 ${fmt(multiplier)} g"
                 else -> null
             },
             when {
                 perHundredMatch != null || perGramMatch != null || totalEnergyMatch != null -> "输入标注"
-                known != null -> "个人食物库"
-                food != null -> "参考估算"
+                foodSourceLabel != null -> foodSourceLabel
                 !hasEnergy -> "请补热量"
                 else -> null
-            }
+            },
+            if (perHundredMatch == null && perGramMatch == null && totalEnergyMatch == null && known == null &&
+                FoodReferenceDb.findAmbiguityCandidates(name).isNotEmpty()
+            ) "注意鲜/干差异" else null
         ).joinToString(" · ")
 
         return IngredientDraft(
@@ -254,8 +312,8 @@ object IngredientParser {
             val n = num.toDoubleOrNull() ?: chinese[num] ?: Regex("([一二三四五六七八九]?)十([一二三四五六七八九]?)").matchEntire(num)?.let {
                 (chinese[it.groupValues[1]] ?: 1.0) * 10 + (chinese[it.groupValues[2]] ?: 0.0)
             }
-            val known = library.firstOrNull { it.name == name && !it.isArchived }
-            val food = known ?: pantry.find { it.name == name } ?: FoodReferenceDb.findExactOrBest(name)
+            val (food, foodSourceLabel) = resolveFood(name, library)
+            val known = food?.takeIf { foodSourceLabel == "个人食物库" }
             val multiplier = when (unit) {
                 "g","克" -> 1.0
                 "ml","毫升" -> if (piece.contains("每100ml")) 1.0 else null
@@ -263,23 +321,23 @@ object IngredientParser {
                 "kg","公斤","千克" -> 1000.0
                 "斤" -> 500.0
                 "两" -> 50.0
-                "个","枚" -> if (name=="鸡蛋") 50.0 else null
                 "份" -> known?.portionGrams
+                in portionUnitSet -> estimatePortionGrams(name, unit)
                 else -> null
             }
             val grams = if (n!=null && multiplier!=null) fmt(n*multiplier) else ""
             val note = listOfNotNull(
                 when {
                     grams.isBlank() -> (q?.value ?: "未称重")+" · 请补克重"
-                    unit in listOf("个","枚") -> "按每个约 50 g"
+                    unit in portionUnitSet && multiplier != null -> "按每${unit}约 ${fmt(multiplier)} g"
                     else -> null
                 },
                 when {
                     e!=null -> "输入标注"
-                    known!=null -> "个人食物库"
-                    food!=null -> "参考估算"
+                    foodSourceLabel!=null -> foodSourceLabel
                     else -> "请补热量"
-                }
+                },
+                if (e==null && known==null && FoodReferenceDb.findAmbiguityCandidates(name).isNotEmpty()) "注意鲜/干差异" else null
             ).joinToString(" · ")
             IngredientDraft(name,grams,e?.groupValues?.get(2) ?: food?.energyKcal100?.let(::fmt).orEmpty(),
                 e?.groupValues?.get(3)?.lowercase() in listOf("千焦","kj"),

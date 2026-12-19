@@ -19,7 +19,8 @@
 - feature/meal 下的 IngredientParser（含 parseStructured 结构化菜谱与菜名行解析）、IngredientSheet、AddMealViewModel 分别处理清单拆分、预览和保存。DishSnapshot 复用 Meal.foodItemsJson 保存明细，按 Intake.amount 统计摄入；未填写成品重量时内部基准为 100.0（portionLabel="整份"），UI 层（如 PortionLogDialog）按百分比展示，避免误显示为 100g。
 - feature/camera 下的 AiFoodAnalyzer 处理模型请求与返回（FoodItem.dish 用于结构化菜品分组，analyzeIngredientList 支持显式菜名保护与超长清单分段合并），AiAnalysisManager 负责后台任务。清单文本预览还会从 AddMealViewModel 直接调用 analyzeIngredientList，两条路径均需验证。
 - feature/home/HomeViewModel 与 HomeScreen 负责首页分层展示及顶栏日期切换（`selectedDateOverride` 为 null 时跟随逻辑今日；查看历史日期时不覆盖今日目标快照）。修改份量时同时核对 MealEditViewModel、趋势统计和 data/DataExportManager。
-- feature/meal/FoodReferenceDb 为只读参考库加载器（支持内置 `assets/food_ref.json` 与用户自定义 JSON/CSV 导入，`food_ref.json` 因版权来源已加入 `.gitignore`，不推公开远端）。`LazyColumn` 展示参考库或在线结果时严禁仅用 `meal.id` 作为 key（未落库条目 `id` 均为 `0L`）。
+- feature/meal/FoodReferenceDb 为只读参考库加载器（支持内置 `assets/food_ref.json` 与用户自定义 JSON/CSV 导入，`food_ref.json` 因版权来源已加入 `.gitignore`，不推公开远端；`custom_food_ref.json` 由 `DataExportManager` 随 ZIP 备份恢复）。内置常用别名组与高频拼音/首字母索引（`expandAliases`）及鲜干高差候选检测（`findAmbiguityCandidates`）。`LazyColumn` 展示参考库或在线结果时严禁仅用 `meal.id` 作为 key（未落库条目 `id` 均为 `0L`）。
+- 清单导入与「常用」搜索统一遵循 `IngredientParser.resolveFood` 优先级：`输入标注 > 个人食物库（收藏优先） > 参考食物库 > 内置 pantry 离线兜底`。非标准常用份量由 `IngredientParser.commonPortions` / `estimatePortionGrams` 提供可编辑参考值。
 - feature/meal/OpenFoodFactsClient 使用 `https://search.openfoodfacts.org/search`（旧 `cgi/search.pl` 常返回 `HTTP 503`），解析优先 `hits`（兼容 `products`）与 `brands` 数组标签，支持 `energy-kj_100g` 及 `sodium_100g`/`salt_100g` 换算。
 - feature/analytics 下的 AI 饮食复盘使用 SHA-256 周期指纹缓存（前缀 `review_v2_`，`max_tokens = 1500`，`finish_reason == "length"` 且过短时不写入缓存）。
 - data/DataExportManager 支持 `ImportScope` 分模块选择与合并模式（跳过重复记录）。

@@ -5,7 +5,11 @@
 ## 已确认
 
 - **构建与单元测试**：最近一次 `./dev.ps1 run -Serial <设备序列号>` 构建成功并覆盖安装到小米真机（`dev.qdy.mealdiary` 1.5.0（8））。全量单元测试（`:app:testDebugUnitTest`）全部通过，含结构化菜谱、前缀菜名、编号列表、多菜品单位、AI `dish` 字段解析、千焦/千卡换算、`FoodReferenceDb` JSON/CSV 导入解析及 `OpenFoodFactsClient`（含 Search-a-licious `hits` 格式）测试。
-- **本轮已上线功能与修复（2026-12-19）**：
+- **本轮已上线功能与修复（2026-12-19 · 含 1.6.0 P0/P1）**：
+  - **统一食物查询与别名字典（P0/P1）**：清单导入与「常用」搜索框统一走 `IngredientParser.resolveFood` / `FoodReferenceDb.expandAliases`（优先级：`输入标注 > 个人食物库（收藏优先） > 参考食物库 > 内置 pantry 离线兜底`）；内置 23 组中文常用别名与高频全拼/首字母检索（如 `jxr`→`鸡胸脯肉`、`xhs`→`番茄`、`xlh`→`西兰花`）。
+  - **鲜/干/生/熟高差提示与一键切换 chip（P0/P1）**：`FoodReferenceDb.findAmbiguityCandidates` 检测 `香菇`/`木耳`/`银耳`/`虾仁`/`腐竹`/`海带` 等高差条目，解析未填包装标注时提示 `注意鲜/干差异`，展开 `IngredientCard` 可通过 `FlowRow` 快捷 chip 一键切换。
+  - **常用非标准份量换算（P1）**：`IngredientParser` 新增 `commonPortions` / `estimatePortionGrams`（支持 `个/枚/颗/根/碗/片/盒/块/只/粒/茶匙/汤匙/小勺/大勺/勺`），备注标明 `按每<单位>约 X g`。
+  - **自定义参考库备份恢复（P0）**：`DataExportManager` 导出 ZIP 时打包 `custom_food_ref.json`，导入时按 `ImportScope.includeDiet` 与 `skipDuplicateRecords` 合并恢复，兼容旧备份。
   - **首页日期切换**：`HomeViewModel` 新增 `selectedDateOverride` / `realToday` / `isToday` / `shiftDate` / `goToToday`；`HomeScreen` 顶栏改为 `‹  M月D日  ›` 切换器（今天禁用 `›`，点日期仍进日记页），查看历史日期时显示 `M月D日饮食` 与「回今天」，且不覆盖今日目标快照。
   - **Open Food Facts 在线搜索**：新增 `OpenFoodFactsClient`，对接新版 `https://search.openfoodfacts.org/search`（旧 `cgi/search.pl` 实测返回 `HTTP 503`），兼容 `hits` 数组、`brands` 数组标签前缀剥离、`energy-kj_100g` 与钠/盐单位换算；零新增依赖、零 APK 体积膨胀。
   - **本地中文食物参考库与自定义导入**：新增只读 `FoodReferenceDb`（个人本地 `app/src/main/assets/food_ref.json` 已加入 `.gitignore` 防误推公开远端；合并 Sanotsu 第 6 版与 `boohee_spider` 共 4,194 条 / 439.6 KB）；「食物库」右上角支持导入自定义 JSON/CSV 参考库、查看条数与清空。

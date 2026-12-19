@@ -1,5 +1,12 @@
 # 食序变更历史
 
+## 2026-12-19 · 1.6.0 P0/P1 · 食物库与智能记餐升级
+
+- **统一查询优先级与中文别名字典**：新增 `IngredientParser.resolveFood`（`输入标注 > 个人食物库（收藏优先） > 参考食物库 > pantry 离线兜底`），统一清单导入与「常用」搜索规则；`FoodReferenceDb` 内置 23 组常用别名及高频拼音/首字母映射。
+- **鲜/干高差提示与一键切换**：新增 `FoodReferenceDb.findAmbiguityCandidates` 检测高差条目（如香菇、木耳、虾仁），在 `IngredientSheet` 展开卡片时提供 `FlowRow` 快捷切换 chip。
+- **常用非标准份量换算**：`IngredientParser` 扩展 `根/盒/碗/片/茶匙/汤匙` 等单位与 `commonPortions` 参考克重表（别名感知）。
+- **数据安全**：`DataExportManager` 纳入 `custom_food_ref.json` 的 ZIP 备份与合并恢复。
+
 ## 2026-12-19 · 1.5.0（8）
 
 - **清单导入与 AI 解析重做**：新增 `IngredientParser.parseStructured` 支持多行结构化菜谱（`菜名：`、项目符号/编号列表、`kcal/100g` 与 `kcal/g`、汇总/来源行过滤）；`AiFoodAnalyzer` 增加 `FoodItem.dish` 结构化分组与 `analyzeIngredientList` 超长清单分段合并；重写 `AddMealViewModel.preview` 保护用户包装标注与体积单位。

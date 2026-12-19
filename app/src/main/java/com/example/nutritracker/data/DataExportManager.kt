@@ -175,7 +175,8 @@ data class ImportResult(
     val userImported: Boolean = false,
     val settingsImported: Boolean = false,
     val imagesImported: Int = 0,
-    val imagesSkipped: Int = 0
+    val imagesSkipped: Int = 0,
+    val customRefImported: Int = 0
 )
 
 @Singleton
@@ -375,6 +376,14 @@ class DataExportManager @Inject constructor(
                     }
                 }
             }
+
+            context?.let { ctx ->
+                com.example.nutritracker.feature.meal.FoodReferenceDb.exportCustomJson(ctx)?.let { customJson ->
+                    zip.putNextEntry(ZipEntry("custom_food_ref.json"))
+                    zip.write(customJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
+            }
         }
     }
 
@@ -422,6 +431,18 @@ class DataExportManager @Inject constructor(
 
         var imgImported = 0
         var imgSkipped = 0
+        var customRefImported = 0
+        if (scope.includeDiet) {
+            entries["custom_food_ref.json"]?.toString(Charsets.UTF_8)?.let { customJson ->
+                context?.let { ctx ->
+                    customRefImported = com.example.nutritracker.feature.meal.FoodReferenceDb.importCustomJson(
+                        ctx,
+                        customJson,
+                        merge = scope.skipDuplicateRecords
+                    )
+                }
+            }
+        }
         entries.filterKeys { it.startsWith("images/") }.forEach { (path, bytes) ->
             val rawName = path.removePrefix("images/")
             val safeName = File(rawName).name
@@ -673,7 +694,8 @@ class DataExportManager @Inject constructor(
                 userImported = scope.includeUserAndWeights && bundle.user != null,
                 settingsImported = scope.includeSettings && s != null,
                 imagesImported = imgImported,
-                imagesSkipped = imgSkipped
+                imagesSkipped = imgSkipped,
+                customRefImported = customRefImported
             )
         }
     }
