@@ -1,11 +1,10 @@
 package com.example.nutritracker.feature.analytics
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.nutritracker.data.dao.IntakeWithMeal
 import com.example.nutritracker.data.entity.User
-import com.example.nutritracker.data.entity.UserActivityEntity
-import com.example.nutritracker.data.entity.WeightLog
 import com.example.nutritracker.data.repository.*
 import com.example.nutritracker.feature.home.HomeViewModel
 import com.example.nutritracker.ui.components.DailyCaloriePoint
@@ -13,11 +12,39 @@ import com.example.nutritracker.ui.components.WeightChartPoint
 import com.example.nutritracker.util.CalorieGoalCalc
 import com.example.nutritracker.util.DayBoundaryCalc
 import com.example.nutritracker.util.MicronutrientTotals
+import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
+import java.security.MessageDigest
 import java.time.LocalDate
+import java.time.LocalDateTime
 import javax.inject.Inject
+import kotlin.math.roundToInt
+
+data class MealPhotoItem(
+    val intakeId: Long,
+    val mealName: String,
+    val dateTime: LocalDateTime,
+    val imagePath: String,
+    val kcal: Double
+)
+
+data class AiReviewUiState(
+    val isLoading: Boolean = false,
+    val text: String? = null,
+    val fromCache: Boolean = false,
+    val error: String? = null
+)
 
 enum class AnalyticsRange(val days: Int, val label: String, val labelEn: String) {
     WEEK(7, "近7天", "7 Days"),
@@ -48,12 +75,16 @@ data class AnalyticsUiState(
     val usesImperial: Boolean = false,
     val useKj: Boolean = false,
     val periodAvgMicros: MicronutrientTotals = MicronutrientTotals(),
+    val mealPhotos: List<MealPhotoItem> = emptyList(),
+    val reviewFingerprint: String = "",
     val user: User? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class AnalyticsViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
+    private val http: OkHttpClient,
     private val userRepo: UserRepository,
     private val intakeRepo: IntakeRepository,
     private val activityRepo: ActivityRepository,
@@ -62,6 +93,12 @@ class AnalyticsViewModel @Inject constructor(
     private val settingsRepo: SettingsRepository,
     private val dayBoundaryCalc: DayBoundaryCalc
 ) : ViewModel() {
+
+    private val reviewPrefs by lazy {
+        appContext.getSharedPreferences("ai_review_cache", Context.MODE_PRIVATE)
+    }
+    private val _reviewState = MutableStateFlow(AiReviewUiState())
+    val reviewState: StateFlow<AiReviewUiState> = _reviewState.asStateFlow()
 
     private val _range = MutableStateFlow(AnalyticsRange.WEEK)
     private val resumeTick = MutableStateFlow(0L)
@@ -131,14 +168,34 @@ class AnalyticsViewModel @Inject constructor(
                 .sortedBy { it.date }
                 .map { WeightChartPoint(it.date, it.weightKg) }
 
+            val photos = allWindowIntakes
+                .filter { !it.meal.localImagePath.isNullOrBlank() && File(it.meal.localImagePath).exists() }
+                .sortedByDescending { it.intake.dateTime }
+                .distinctBy { it.meal.localImagePath }
+                .take(24)
+                .map {
+                    MealPhotoItem(
+                        intakeId = it.intake.id,
+                        mealName = it.meal.name,
+                        dateTime = it.intake.dateTime,
+                        imagePath = it.meal.localImagePath!!,
+                        kcal = it.meal.energyKcal100 * it.intake.amount / 100.0
+                    )
+                }
+
+            val avgIn = if (activeDays.isNotEmpty()) activeDays.sumOf { it.intakeKcal } / activeDays.size else 0.0
+            val avgGoal = points.map { it.goalKcal }.filter { it > 0 }.average().takeIf { !it.isNaN() } ?: 0.0
+            val avgBurned = points.sumOf { it.burnedKcal } / range.days
+            val fingerprint = computeFingerprint(range, activeDays.size, avgIn, avgGoal, totalCarbs / divisor, totalFat / divisor, totalProtein / divisor, points)
+
             AnalyticsUiState(
                 isLoading = false,
                 range = range,
                 streakDays = streak,
                 loggedDaysCount = activeDays.size,
-                avgIntakeKcal = if (activeDays.isNotEmpty()) activeDays.sumOf { it.intakeKcal } / activeDays.size else 0.0,
-                avgGoalKcal = points.map { it.goalKcal }.filter { it > 0 }.average().takeIf { !it.isNaN() } ?: 0.0,
-                avgBurnedKcal = points.sumOf { it.burnedKcal } / range.days,
+                avgIntakeKcal = avgIn,
+                avgGoalKcal = avgGoal,
+                avgBurnedKcal = avgBurned,
                 avgCarbsG = totalCarbs / divisor,
                 avgFatG = totalFat / divisor,
                 avgProteinG = totalProtein / divisor,
@@ -149,6 +206,8 @@ class AnalyticsViewModel @Inject constructor(
                 usesImperial = user?.usesImperialUnits ?: false,
                 useKj = useKj,
                 periodAvgMicros = HomeViewModel.sumMicronutrients(periodIntakes, divisor),
+                mealPhotos = photos,
+                reviewFingerprint = fingerprint,
                 user = user
             )
         }
@@ -156,10 +215,106 @@ class AnalyticsViewModel @Inject constructor(
 
     fun selectRange(range: AnalyticsRange) {
         _range.value = range
+        _reviewState.value = AiReviewUiState()
     }
 
     fun onResumed() {
         resumeTick.value = System.currentTimeMillis()
+    }
+
+    fun generateAiReview(forceRefresh: Boolean = false) {
+        val snap = state.value
+        if (snap.loggedDaysCount == 0) {
+            _reviewState.value = AiReviewUiState(error = "当前周期暂无饮食记录，无法生成复盘")
+            return
+        }
+        val cacheKey = "review_v2_${snap.range.name}_${snap.reviewFingerprint}"
+        val cached = if (forceRefresh) null else reviewPrefs.getString(cacheKey, null)
+        if (!cached.isNullOrBlank()) {
+            _reviewState.value = AiReviewUiState(text = cached, fromCache = true)
+            return
+        }
+        viewModelScope.launch {
+            _reviewState.value = AiReviewUiState(isLoading = true)
+            val apiKey = settingsRepo.aiApiKey.first().trim()
+            val baseUrl = settingsRepo.aiBaseUrl.first().trim().trimEnd('/')
+            val model = settingsRepo.aiModel.first().trim()
+            if (apiKey.isBlank() || baseUrl.isBlank() || model.isBlank()) {
+                _reviewState.value = AiReviewUiState(error = "请先在「设置」中配置 AI 接口与模型")
+                return@launch
+            }
+            val summary = buildString {
+                appendLine("周期：${snap.range.label}（已记 ${snap.loggedDaysCount}/${snap.range.days} 天）")
+                appendLine("日均摄入：${snap.avgIntakeKcal.roundToInt()} kcal" + if (snap.avgGoalKcal > 0) "（目标 ${snap.avgGoalKcal.roundToInt()} kcal）" else "")
+                appendLine("日均三大营养素：碳水 ${snap.avgCarbsG.roundToInt()}g，脂肪 ${snap.avgFatG.roundToInt()}g，蛋白质 ${snap.avgProteinG.roundToInt()}g")
+                appendLine("日均膳食纤维 ${snap.periodAvgMicros.fiberG.roundToInt()}g，钠 ${snap.periodAvgMicros.sodiumMg.roundToInt()}mg")
+                appendLine("每日热量明细：" + snap.caloriePoints.filter { it.intakeKcal > 0 }.joinToString("，") { "${it.date}:${it.intakeKcal.roundToInt()}" })
+            }
+            val prompt = "你是一位务实的中文营养师。基于以下饮食摘要，用简洁的 3 条要点给出客观评价与可执行改进建议（每条不超过 40 字，不要寒暄）：\n$summary"
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bodyJson = Gson().toJson(
+                        mapOf(
+                            "model" to model,
+                            "messages" to listOf(mapOf("role" to "user", "content" to prompt)),
+                            "max_tokens" to 1500
+                        )
+                    )
+                    val req = Request.Builder()
+                        .url("$baseUrl/chat/completions")
+                        .addHeader("Authorization", "Bearer $apiKey")
+                        .addHeader("Content-Type", "application/json")
+                        .post(bodyJson.toRequestBody("application/json".toMediaType()))
+                        .build()
+                    http.newCall(req).execute().use { resp ->
+                        val body = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                        val map = Gson().fromJson(body, Map::class.java)
+                        @Suppress("UNCHECKED_CAST")
+                        val choices = map?.get("choices") as? List<Map<String, Any>>
+                        val first = choices?.firstOrNull()
+                        val finishReason = first?.get("finish_reason") as? String
+                        val msg = first?.get("message") as? Map<*, *>
+                        val content = (msg?.get("content") as? String)?.trim().orEmpty()
+                        if (content.isEmpty()) error("模型返回为空")
+                        if (finishReason == "length" && content.length < 20) {
+                            error("输出被截断（max_tokens 不足），请重试")
+                        }
+                        content
+                    }
+                }
+            }
+            result.onSuccess { text ->
+                if (text.length >= 10) {
+                    reviewPrefs.edit().putString(cacheKey, text).apply()
+                }
+                _reviewState.value = AiReviewUiState(text = text, fromCache = false)
+            }.onFailure { err ->
+                _reviewState.value = AiReviewUiState(error = "复盘生成失败：${err.message}")
+            }
+        }
+    }
+
+    private fun computeFingerprint(
+        range: AnalyticsRange,
+        loggedDays: Int,
+        avgIn: Double,
+        avgGoal: Double,
+        avgC: Double,
+        avgF: Double,
+        avgP: Double,
+        points: List<DailyCaloriePoint>
+    ): String {
+        val raw = buildString {
+            append(range.name).append('|').append(loggedDays).append('|')
+            append(avgIn.roundToInt()).append('|').append(avgGoal.roundToInt()).append('|')
+            append(avgC.roundToInt()).append('|').append(avgF.roundToInt()).append('|').append(avgP.roundToInt()).append('|')
+            points.forEach { append(it.date).append(':').append(it.intakeKcal.roundToInt()).append(',') }
+        }
+        return MessageDigest.getInstance("SHA-256")
+            .digest(raw.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(16)
     }
 
     private fun computeStreak(today: LocalDate, intakesByDay: Map<LocalDate, List<IntakeWithMeal>>): Int {

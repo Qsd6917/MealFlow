@@ -30,6 +30,7 @@ class NutriTrackerApp : Application() {
     override fun onCreate() {
         super.onCreate()
         appScope.launch {
+            runCatching { com.example.nutritracker.feature.meal.FoodReferenceDb.load(this@NutriTrackerApp) }
             runCatching {
                 val mealOn = settingsRepo.mealReminderEnabled.first()
                 val waterOn = settingsRepo.waterReminderEnabled.first()

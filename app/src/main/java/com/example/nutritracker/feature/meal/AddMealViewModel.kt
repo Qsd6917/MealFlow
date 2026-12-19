@@ -98,7 +98,11 @@ class AddMealViewModel @Inject constructor(
     ) { meals, query ->
         val q = query.trim()
         if (q.isEmpty()) emptyList()
-        else (meals + IngredientParser.pantry).filter { it.name.contains(q, ignoreCase = true) }.distinctBy { it.name }.take(15)
+        else {
+            val local = (meals + IngredientParser.pantry).filter { it.name.contains(q, ignoreCase = true) }
+            val ref = FoodReferenceDb.search(q, limit = 20)
+            (local + ref).distinctBy { it.name }.take(25)
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recipes: StateFlow<List<RecipeWithIngredients>> = combine(
@@ -117,8 +121,58 @@ class AddMealViewModel @Inject constructor(
     val analysisError: StateFlow<String?> = aiAnalysisManager.analysisError
     val analysisSuccess: SharedFlow<String> = aiAnalysisManager.analysisSuccess
 
+    private val _offResults = MutableStateFlow<List<Meal>>(emptyList())
+    val offResults: StateFlow<List<Meal>> = _offResults.asStateFlow()
+
+    private val _offLoading = MutableStateFlow(false)
+    val offLoading: StateFlow<Boolean> = _offLoading.asStateFlow()
+
+    private val _offError = MutableStateFlow<String?>(null)
+    val offError: StateFlow<String?> = _offError.asStateFlow()
+
+    private val _offSearched = MutableStateFlow(false)
+    val offSearched: StateFlow<Boolean> = _offSearched.asStateFlow()
+
+    private var offSearchJob: kotlinx.coroutines.Job? = null
+
     fun setSearchQuery(q: String) {
+        if (_searchQuery.value != q) {
+            offSearchJob?.cancel()
+            _offResults.value = emptyList()
+            _offError.value = null
+            _offLoading.value = false
+            _offSearched.value = false
+        }
         _searchQuery.value = q
+    }
+
+    fun searchOpenFoodFacts() {
+        val q = _searchQuery.value.trim()
+        if (q.isEmpty()) return
+        offSearchJob?.cancel()
+        _offLoading.value = true
+        _offError.value = null
+        _offSearched.value = true
+        offSearchJob = viewModelScope.launch {
+            try {
+                val items = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    OpenFoodFactsClient.search(http, q)
+                }
+                if (_searchQuery.value.trim() == q) {
+                    _offResults.value = items
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (_searchQuery.value.trim() == q) {
+                    _offError.value = e.message?.takeIf { it.isNotBlank() } ?: "网络请求失败"
+                }
+            } finally {
+                if (_searchQuery.value.trim() == q) {
+                    _offLoading.value = false
+                }
+            }
+        }
     }
 
     fun setTargetContext(type: IntakeType, date: LocalDate) {
@@ -281,12 +335,15 @@ class AddMealViewModel @Inject constructor(
         val raw = importText.trim()
         percent="100"
         cooked=""
-        val title = Regex("""^([^：:\n]{1,24})[：:]""").find(raw)
-        val dish = title?.groupValues?.get(1)?.trim().orEmpty()
-        val local = IngredientParser.parse(raw.drop(title?.value?.length ?: 0), foods).map { it.copy(dish=dish) }
+        val parsed = IngredientParser.parseStructured(raw, foods)
+        val dish = parsed.dishName
+        val local = parsed.rows
         notice = ""
-        val prose = Regex("吃了|做了|用了|喝了|一锅").containsMatchIn(raw)
-        if (mode==1 || mode==0 && !prose && local.all { it.total!=null || it.note.contains("适量") }) {
+        val prose = Regex("吃了|做了|用了|喝了|一锅|半份|一半|搭配|配了|加了|炒了|煮了|炖了|烤了").containsMatchIn(raw)
+        val localComplete = local.isNotEmpty() && local.all {
+            it.total != null || it.note.contains("适量") || it.note.contains("若干") || it.note.contains("少许")
+        }
+        if (mode==1 || (mode==0 && !prose && localComplete)) {
             review(local)
             return
         }
@@ -297,29 +354,60 @@ class AddMealViewModel @Inject constructor(
                 require(key.isNotBlank())
                 val analyzer = com.example.nutritracker.feature.camera.AiFoodAnalyzer(http, com.google.gson.Gson(),
                     key,settingsRepo.aiBaseUrl.first(),settingsRepo.aiModel.first(),isZh=true)
-                val result = analyzer.analyzeText(raw+"\n按整锅列明全部食材，组合菜的每项名称写成菜名|食材名，独立食物只写名称。").getOrThrow()
-                val estimates = result.foodItems.filter { it.weightG>0 && it.calories>=0 }.map {
+                val result = analyzer.analyzeIngredientList(raw, explicitDish = dish).getOrThrow()
+                val rawEstimates = result.foodItems.filter { it.weightG>0 && it.calories>=0 }.map {
                     val name=it.name.substringAfter('|').trim()
+                    val aiDish = it.dish?.trim().orEmpty().ifBlank { it.name.substringBefore('|', "").trim() }
+                    val resolvedDish = dish.ifBlank { aiDish }
                     IngredientDraft(name,IngredientParser.fmt(it.weightG),IngredientParser.fmt(it.calories),
                         whole=true,note="AI 估算",food=Meal(name=name,proteins100=100*it.protein/it.weightG,
                         fat100=100*it.fat/it.weightG,carbohydrates100=100*it.carbs/it.weightG),
-                        dish=dish.ifBlank { it.name.substringBefore('|',"").trim() })
+                        dish=resolvedDish)
                 }
-                require(estimates.isNotEmpty())
-                if (prose && raw.contains("吃了") && raw.contains("一半")) percent="50"
-                review(if (prose) estimates else local.map { row ->
-                    val guess=estimates.firstOrNull { it.name==row.name }
-                    when {
-                        guess==null -> row
-                        row.total!=null -> row.copy(dish=row.dish.ifBlank { guess.dish })
-                        else -> guess.copy(grams=row.grams.ifBlank { guess.grams },
-                            energy=row.energy.ifBlank { guess.energy },whole=if(row.energy.isBlank()) true else row.whole,
-                            kj=row.kj,note=row.note+" · AI 估算")
+                require(rawEstimates.isNotEmpty())
+                if (Regex("吃了?一半|只吃一半|吃了一半|吃了1/2").containsMatchIn(raw)) percent="50"
+
+                // Protect explicit user nutrition labels & known local weights from AI overrides.
+                val cleanLocal = local.filter { it.name.isNotBlank() && !it.name.contains("(") && !it.name.contains(")") }
+                val merged = rawEstimates.map { est ->
+                    val match = cleanLocal.firstOrNull {
+                        it.name == est.name || it.name.contains(est.name) || est.name.contains(it.name)
                     }
-                })
+                    when {
+                        match != null && match.total != null && (match.note.contains("输入标注") || match.note.contains("个人食物库") || match.note.contains("参考估算")) -> {
+                            match.copy(
+                                dish = match.dish.ifBlank { est.dish },
+                                food = match.food ?: est.food
+                            )
+                        }
+                        match != null && match.volume && match.grams.isBlank() -> {
+                            val volHint = match.note.substringBefore(" ·").trim()
+                            est.copy(
+                                dish = match.dish.ifBlank { est.dish },
+                                note = if (volHint.isNotBlank()) "$volHint · AI 估算" else "AI 估算"
+                            )
+                        }
+                        else -> est
+                    }
+                }
+                // Preserve any local-only "适量" / explicit-label items if AI skipped them in a non-prose list.
+                val extraLocal = if (!prose && parsed.isStructured.not() && mode == 0) {
+                    cleanLocal.filter { l ->
+                        (l.note.contains("输入标注") || l.note.contains("适量") || l.note.contains("若干") || l.note.contains("少许")) &&
+                            merged.none { m -> m.name == l.name || m.name.contains(l.name) || l.name.contains(m.name) }
+                    }.map { l ->
+                        val fallbackDish = dish.ifBlank {
+                            val dishes = merged.map { it.dish }.filter { it.isNotBlank() }.distinct()
+                            if (dishes.size == 1 && merged.count { it.dish.isNotBlank() } >= merged.size - 1) dishes.first() else ""
+                        }
+                        l.copy(dish = l.dish.ifBlank { fallbackDish })
+                    }
+                } else emptyList()
+
+                review(merged + extraLocal)
             } catch (e:kotlinx.coroutines.CancellationException) { throw e }
-            catch (_:Exception) {
-                notice="AI 未完成，已保留原文和本地结果。返回原文可重试。"
+            catch (e:Exception) {
+                notice="AI 未完成（${e.message?.take(40) ?: "请检查网络或配置"}），已保留原文和本地结果。"
                 review(local)
             } finally { busy=false }
         }

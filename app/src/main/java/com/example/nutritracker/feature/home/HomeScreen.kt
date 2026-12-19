@@ -164,10 +164,46 @@ fun HomeScreen(
                             Image(androidx.compose.ui.res.painterResource(com.example.nutritracker.R.drawable.ic_launcher_foreground),
                                 null, Modifier.size(34.dp).graphicsLayer(scaleX = 1.28f, scaleY = 1.28f))
                         }
-                        Spacer(Modifier.width(9.dp))
-                        Text(tr("食序", "MealFlow"), fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { openTab(Screen.Diary.route) }) {
-                            Text("${date.monthValue}月${date.dayOfMonth}日  ›")
+                        Spacer(Modifier.width(8.dp))
+                        Text(tr("食序", "MealFlow"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.width(4.dp))
+                        IconButton(
+                            onClick = { vm.shiftDate(-1) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ChevronLeft,
+                                contentDescription = tr("前一天", "Previous day"),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Text(
+                            text = "${date.monthValue}月${date.dayOfMonth}日",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { openTab(Screen.Diary.route) }
+                                .padding(horizontal = 4.dp, vertical = 4.dp)
+                        )
+                        IconButton(
+                            onClick = { vm.shiftDate(1) },
+                            enabled = !state.isToday,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = tr("后一天", "Next day"),
+                                modifier = Modifier.size(20.dp),
+                                tint = if (state.isToday) {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f)
+                                } else {
+                                    LocalContentColor.current
+                                }
+                            )
                         }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { if (state.user == null) setup() else openTab(Screen.Profile.route) }) {
@@ -180,8 +216,19 @@ fun HomeScreen(
                 }
                 item("energy") { EnergyPanel(state, setup) }
                 item("meals") {
+                    val date = state.logicalToday
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("今日饮食", Modifier.weight(1f), fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (state.isToday) "今日饮食" else "${date.monthValue}月${date.dayOfMonth}日饮食",
+                            Modifier.weight(1f),
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!state.isToday) {
+                            TextButton(onClick = { vm.goToToday() }) {
+                                Text("回今天")
+                            }
+                        }
                         TextButton(onClick = { onNavigateToLibrary(IntakeType.suggestForTime().ordinal, logicalEpoch) }) {
                             Text("食物库  ›")
                         }
@@ -632,7 +679,12 @@ private fun EnergyPanel(state: HomeUiState, setup: () -> Unit) {
     Surface(shape = RoundedCornerShape(26.dp), color = Color(0xFF144C40), contentColor = cream) {
         Column(Modifier.fillMaxWidth().padding(22.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (!hasGoal) "今日摄入" else if (state.caloriesLeft < 0) "已超出" else "剩余热量", Modifier.weight(1f))
+                Text(
+                    if (!hasGoal) (if (state.isToday) "今日摄入" else "当日摄入")
+                    else if (state.caloriesLeft < 0) "已超出"
+                    else "剩余热量",
+                    Modifier.weight(1f)
+                )
                 if (!hasGoal) Surface(onClick = setup, shape = RoundedCornerShape(16.dp),
                     color = cream.copy(alpha = .14f), contentColor = cream) {
                     Text("设置目标  ›", Modifier.padding(horizontal = 13.dp, vertical = 7.dp), fontSize = 13.sp)

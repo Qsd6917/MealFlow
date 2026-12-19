@@ -97,9 +97,10 @@ fun SettingsScreen(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? -> uri?.let { vm.exportData(it) } }
 
+    var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? -> uri?.let { vm.importData(it) } }
+    ) { uri: Uri? -> uri?.let { pendingImportUri = it } }
 
     Column(
         modifier = Modifier
@@ -645,6 +646,64 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(Dimens.SectionSpacing))
+    }
+
+    pendingImportUri?.let { uri ->
+        var incDiet by remember(uri) { mutableStateOf(true) }
+        var incActivityWater by remember(uri) { mutableStateOf(true) }
+        var incUserWeight by remember(uri) { mutableStateOf(true) }
+        var incSettings by remember(uri) { mutableStateOf(true) }
+        var skipDups by remember(uri) { mutableStateOf(true) }
+        AlertDialog(
+            onDismissRequest = { pendingImportUri = null },
+            title = { Text(tr("选择导入模块", "Select Modules to Import")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { incDiet = !incDiet }) {
+                        Checkbox(checked = incDiet, onCheckedChange = { incDiet = it })
+                        Text(tr("食物库、饮食记录与食谱", "Foods, Meals & Recipes"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { incActivityWater = !incActivityWater }) {
+                        Checkbox(checked = incActivityWater, onCheckedChange = { incActivityWater = it })
+                        Text(tr("运动与饮水记录", "Activities & Water"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { incUserWeight = !incUserWeight }) {
+                        Checkbox(checked = incUserWeight, onCheckedChange = { incUserWeight = it })
+                        Text(tr("个人资料与体重记录", "Profile & Weight Logs"))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { incSettings = !incSettings }) {
+                        Checkbox(checked = incSettings, onCheckedChange = { incSettings = it })
+                        Text(tr("应用设置", "App Settings"))
+                    }
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { skipDups = !skipDups }) {
+                        Checkbox(checked = skipDups, onCheckedChange = { skipDups = it })
+                        Text(tr("合并模式（跳过重复记录）", "Merge mode (skip duplicates)"))
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = incDiet || incActivityWater || incUserWeight || incSettings,
+                    onClick = {
+                        vm.importData(
+                            uri,
+                            com.example.nutritracker.data.ImportScope(
+                                includeDiet = incDiet,
+                                includeActivityAndWater = incActivityWater,
+                                includeUserAndWeights = incUserWeight,
+                                includeSettings = incSettings,
+                                skipDuplicateRecords = skipDups
+                            )
+                        )
+                        pendingImportUri = null
+                    }
+                ) { Text(tr("开始导入", "Import")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportUri = null }) { Text(tr("取消", "Cancel")) }
+            }
+        )
     }
 
     if (showMacroDialog) {

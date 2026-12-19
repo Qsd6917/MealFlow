@@ -428,11 +428,11 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun importData(uri: Uri) {
+    fun importData(uri: Uri, scope: com.example.nutritracker.data.ImportScope = com.example.nutritracker.data.ImportScope()) {
         viewModelScope.launch {
             val isZh = LocaleHelper.isChinese(app)
             _importStatus.value = ExportImportStatus.RUNNING to LocaleHelper.tr(isZh, "正在导入...", "Importing...")
-            val result = exportManager.importData(uri)
+            val result = exportManager.importData(uri, scope)
             val nowZh = LocaleHelper.isChinese(app)
             _importStatus.value = if (result.isSuccess) {
                 NutriTrackerWidgetUpdater.enqueueUpdate(app)

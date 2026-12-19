@@ -1,23 +1,30 @@
 package com.example.nutritracker.feature.analytics
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.nutritracker.ui.components.*
 import com.example.nutritracker.ui.theme.*
 import com.example.nutritracker.util.DriReference
@@ -25,6 +32,7 @@ import com.example.nutritracker.util.LocalIsChinese
 import com.example.nutritracker.util.MicronutrientKey
 import com.example.nutritracker.util.UnitCalc
 import com.example.nutritracker.util.tr
+import java.io.File
 import kotlin.math.roundToInt
 
 @Composable
@@ -34,7 +42,10 @@ fun AnalyticsScreen(
     vm: AnalyticsViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val reviewState by vm.reviewState.collectAsStateWithLifecycle()
+    var previewPhotoPath by remember { mutableStateOf<String?>(null) }
     val isZh = LocalIsChinese.current
+    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -264,6 +275,153 @@ fun AnalyticsScreen(
                 }
             }
         }
+
+        // Fingerprint-cached AI Review
+        item(key = "ai_review_card") {
+            ElevatedCard(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation),
+                shape = MaterialTheme.shapes.large
+            ) {
+                Column(
+                    modifier = Modifier.padding(Dimens.CardInnerPadding),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = tr("AI 饮食复盘", "AI Nutrition Review"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { vm.generateAiReview(forceRefresh = reviewState.text != null) },
+                            enabled = !reviewState.isLoading && state.loggedDaysCount > 0,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            if (reviewState.isLoading) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text(
+                                    if (reviewState.text != null) tr("重新生成", "Regenerate") else tr("生成复盘", "Review"),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+                    }
+                    when {
+                        reviewState.text != null -> {
+                            Text(
+                                text = reviewState.text!!,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (reviewState.fromCache) {
+                                    tr("数据未变，已复用本地缓存（未重复消耗 Token）", "Cached review reused (data unchanged)")
+                                } else {
+                                    tr("已按当前周期数据指纹缓存，数据变更前不重复请求", "Cached by data fingerprint")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        reviewState.error != null -> {
+                            Text(
+                                text = reviewState.error!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        else -> {
+                            Text(
+                                text = tr("基于本周期汇总生成 3 条饮食点评，数据未变更时自动复用缓存。", "Generates 3 concise insights cached by data fingerprint."),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Meal Photo Gallery (shown when photos exist)
+        if (state.mealPhotos.isNotEmpty()) {
+            item(key = "meal_photo_gallery") {
+                ElevatedCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation),
+                    shape = MaterialTheme.shapes.large
+                ) {
+                    Column(
+                        modifier = Modifier.padding(Dimens.CardInnerPadding),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Filled.PhotoLibrary, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = tr("餐食相册 (${state.mealPhotos.size})", "Meal Gallery (${state.mealPhotos.size})"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(state.mealPhotos, key = { it.intakeId }) { photo ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .clickable { previewPhotoPath = photo.imagePath },
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(File(photo.imagePath))
+                                            .crossfade(true)
+                                            .build(),
+                                        contentDescription = photo.mealName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(96.dp)
+                                            .clip(MaterialTheme.shapes.medium)
+                                    )
+                                    Text(
+                                        text = photo.mealName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${photo.dateTime.monthValue}/${photo.dateTime.dayOfMonth} · ${UnitCalc.formatEnergy(photo.kcal, state.useKj)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    previewPhotoPath?.let { path ->
+        FullScreenImageDialog(imagePath = path, onDismiss = { previewPhotoPath = null })
     }
 }
 

@@ -93,6 +93,7 @@ icon-1.png
 app/release/
 
 .scratch/
+app/src/main/assets/food_ref.json
 !gradle/wrapper/gradle-wrapper.properties
 .gradle-home/
 .local-tools/

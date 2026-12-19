@@ -1,5 +1,7 @@
 package com.example.nutritracker.feature.meal
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -15,11 +17,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.nutritracker.data.dao.RecipeWithIngredients
 import com.example.nutritracker.data.entity.IntakeType
 import com.example.nutritracker.data.entity.Meal
@@ -50,10 +56,39 @@ fun FoodLibraryScreen(
     var logRecipeTarget by remember { mutableStateOf<RecipeWithIngredients?>(null) }
     var editingRecipe by remember { mutableStateOf<RecipeWithIngredients?>(null) }
     var showCreateRecipe by remember { mutableStateOf(false) }
+    var showRefImportDialog by remember { mutableStateOf(false) }
+    var refDbTick by remember { mutableIntStateOf(0) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         vm.toastEvent.collect { msg -> snackbarHostState.showSnackbar(msg) }
+    }
+
+    val refFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val text = context.contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader(Charsets.UTF_8).readText()
+                    } ?: ""
+                    FoodReferenceDb.importFromText(context, text)
+                }
+            }
+            refDbTick++
+            result.onSuccess { count ->
+                snackbarHostState.showSnackbar(
+                    if (count > 0) "已导入 $count 条参考食物（当前共 ${FoodReferenceDb.size} 条）"
+                    else "未识别到有效食物条目，请检查 JSON 或 CSV 格式"
+                )
+            }.onFailure { err ->
+                snackbarHostState.showSnackbar("导入失败: ${err.message}")
+            }
+        }
     }
 
     Scaffold(
@@ -64,6 +99,11 @@ fun FoodLibraryScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "Back"))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { showRefImportDialog = true }) {
+                        Icon(Icons.Filled.FileUpload, tr("导入参考库", "Import Reference"))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -222,6 +262,62 @@ fun FoodLibraryScreen(
                 ) { Text(tr("添加", "Add")) }
             },
             dismissButton = { TextButton(onClick = { logMealTarget = null }) { Text(tr("取消", "Cancel")) } }
+        )
+    }
+
+    if (showRefImportDialog) {
+        val total = remember(refDbTick) { FoodReferenceDb.size }
+        val builtIn = remember(refDbTick) { FoodReferenceDb.builtInSize }
+        val custom = remember(refDbTick) { FoodReferenceDb.customSize }
+        AlertDialog(
+            onDismissRequest = { showRefImportDialog = false },
+            title = { Text(tr("参考食物库", "Reference Food DB")) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        tr(
+                            "当前共加载 $total 条参考食物（内置 $builtIn 条，自定义 $custom 条）。参考库只读，仅在你记录某项食物时写入个人库。",
+                            "Loaded $total reference foods (built-in $builtIn, custom $custom). Read-only until logged."
+                        ),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        tr(
+                            "支持导入 JSON（兼容 food_ref 与 Sanotsu foodName/energyKCal 格式）或 CSV（名称,热量,蛋白,脂肪,碳水）。",
+                            "Supports JSON or CSV (name,kcal,protein,fat,carbs)."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showRefImportDialog = false
+                    refFilePicker.launch(arrayOf("application/json", "text/csv", "text/plain", "*/*"))
+                }) {
+                    Text(tr("选择文件导入", "Import File"))
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (custom > 0) {
+                        TextButton(
+                            onClick = {
+                                FoodReferenceDb.clearCustom(context)
+                                refDbTick++
+                                showRefImportDialog = false
+                            },
+                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) {
+                            Text(tr("清空自定义", "Clear Custom"))
+                        }
+                    }
+                    TextButton(onClick = { showRefImportDialog = false }) {
+                        Text(tr("关闭", "Close"))
+                    }
+                }
+            }
         )
     }
 

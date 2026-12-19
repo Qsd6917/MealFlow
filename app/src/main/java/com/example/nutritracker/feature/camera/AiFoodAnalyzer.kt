@@ -50,7 +50,8 @@ data class NutritionResult(
         @SerializedName("sugars_g") val sugarsG: Double? = null,
         @SerializedName("saturated_fat_g") val saturatedFatG: Double? = null,
         @SerializedName("sodium_mg") val sodiumMg: Double? = null,
-        @SerializedName("cholesterol_mg") val cholesterolMg: Double? = null
+        @SerializedName("cholesterol_mg") val cholesterolMg: Double? = null,
+        @SerializedName("dish") val dish: String? = null
     ) : java.io.Serializable
 }
 
@@ -131,6 +132,50 @@ class AiFoodAnalyzer(
             Result.failure(
                 Exception(
                     LocaleHelper.tr(
+                        isZh,
+                        "文本分析失败，请稍后重试！",
+                        "Text analysis failed. Please retry later."
+                    )
+                )
+            )
+        }
+    }
+
+    suspend fun analyzeIngredientList(
+        description: String,
+        explicitDish: String = ""
+    ): Result<NutritionResult> = withContext(Dispatchers.IO) {
+        try {
+            val trimmed = description.trim()
+            if (trimmed.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalArgumentException(LocaleHelper.tr(isZh, "请输入食物描述！", "Please enter a meal description."))
+                )
+            }
+            val chunks = splitLongInput(trimmed)
+            if (chunks.size == 1) {
+                return@withContext executeChatRequest { isRetry ->
+                    buildIngredientListRequestJson(chunks.first(), explicitDish, isRetry)
+                }
+            }
+            val mergedItems = mutableListOf<NutritionResult.FoodItem>()
+            var lastMealName = explicitDish
+            for (chunk in chunks) {
+                val res = executeChatRequest { isRetry ->
+                    buildIngredientListRequestJson(chunk, explicitDish, isRetry)
+                }.getOrElse { return@withContext Result.failure(it) }
+                if (lastMealName.isBlank() && res.mealName.isNotBlank()) {
+                    lastMealName = res.mealName
+                }
+                mergedItems.addAll(res.foodItems)
+            }
+            Result.success(mergeNutritionResults(lastMealName, mergedItems))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                Exception(
+                    e.message ?: LocaleHelper.tr(
                         isZh,
                         "文本分析失败，请稍后重试！",
                         "Text analysis failed. Please retry later."
@@ -398,6 +443,88 @@ ${compactOutputSchema()}"""
         return buildRequestPayload(prompt, maxTokens = 4096)
     }
 
+    private fun buildIngredientListRequestJson(
+        description: String,
+        explicitDish: String,
+        isRetry: Boolean = false
+    ): String {
+        val retryHint = if (isRetry) "\n注意：上一次输出被截断。请直接输出完整 JSON，不要思考过程、解释或代码块。" else ""
+        val dishRule = if (explicitDish.isNotBlank()) {
+            "用户已指定菜名「$explicitDish」。属于该菜品的所有食材与调料，其 dish 字段必须填写「$explicitDish」；明确独立的食物（如单独的米饭、饮品）dish 留空。"
+        } else {
+            "dish 分组规则：1) 如果输入只是平铺的原料清单或几样独立食物，没有说明是一道菜，所有项的 dish 必须留空 \"\"，禁止把食材名拼成长菜名；2) 如果输入明确是一道菜（如“番茄炒蛋”、“做了一锅白菜豆腐汤”），所有食材（含葱姜油盐等调料）dish 填相同的简短通用菜名（2~8字，禁止拼接食材名）；3) 如果是多种菜混合（如“番茄炒蛋和一碗米饭”），属于菜品的填该菜名，独立食物 dish 留空。"
+        }
+        val prompt = """你是资深营养师。请解析以下饮食输入（可能是食材清单、口语描述或复制的菜谱），列出每项独立食材/食物，保留用户已给出的克重或热量，未给出时按常见标准合理估算。
+输入：
+$description
+
+要求：
+1. 严格尊重用户写出的克重、数量和热量（例如写了 300g 就按 300g，写了 8ml 按约 8g 估算，写了 2 个鸡蛋约 100g）；不要擅自把整道菜/整锅改成单人份。
+2. 忽略“菜名：”“食材及对应热量：”“整道菜总热量：”等标题或汇总行，不要把它们当成食物项。
+3. $dishRule
+4. name 只写食物/食材本身名称（不要带菜名前缀或数量括号）；单位：g（weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g）、mg（sodium_mg/cholesterol_mg）、kcal（calories）。
+5. 只输出完整 JSON，不要 markdown 代码块、注释或额外说明。$retryHint
+${compactOutputSchema()}"""
+        return buildRequestPayload(prompt, maxTokens = 4096)
+    }
+
+    private fun splitLongInput(text: String): List<String> {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+        if (lines.size <= 10 && text.length <= 450) return listOf(text)
+        val chunks = mutableListOf<String>()
+        if (lines.size > 1) {
+            val current = mutableListOf<String>()
+            var currentLen = 0
+            for (line in lines) {
+                if (current.size >= 8 || (current.isNotEmpty() && currentLen + line.length > 350)) {
+                    chunks.add(current.joinToString("\n"))
+                    current.clear()
+                    currentLen = 0
+                }
+                current.add(line)
+                currentLen += line.length
+            }
+            if (current.isNotEmpty()) chunks.add(current.joinToString("\n"))
+        } else {
+            val parts = text.split(Regex("""[,，;；。]+""")).map { it.trim() }.filter { it.isNotBlank() }
+            if (parts.size <= 1) return listOf(text)
+            val current = mutableListOf<String>()
+            var currentLen = 0
+            for (part in parts) {
+                if (current.size >= 8 || (current.isNotEmpty() && currentLen + part.length > 300)) {
+                    chunks.add(current.joinToString("，"))
+                    current.clear()
+                    currentLen = 0
+                }
+                current.add(part)
+                currentLen += part.length
+            }
+            if (current.isNotEmpty()) chunks.add(current.joinToString("，"))
+        }
+        return chunks.ifEmpty { listOf(text) }
+    }
+
+    private fun mergeNutritionResults(
+        mealName: String,
+        items: List<NutritionResult.FoodItem>
+    ): NutritionResult {
+        fun sumOpt(selector: (NutritionResult.FoodItem) -> Double?): Double? =
+            items.mapNotNull(selector).takeIf { it.isNotEmpty() }?.sum()
+        return NutritionResult(
+            mealName = mealName,
+            totalCalories = items.sumOf { it.calories },
+            totalProtein = items.sumOf { it.protein },
+            totalFat = items.sumOf { it.fat },
+            totalCarbs = items.sumOf { it.carbs },
+            totalFiberG = sumOpt { it.fiberG },
+            totalSugarsG = sumOpt { it.sugarsG },
+            totalSaturatedFatG = sumOpt { it.saturatedFatG },
+            totalSodiumMg = sumOpt { it.sodiumMg },
+            totalCholesterolMg = sumOpt { it.cholesterolMg },
+            foodItems = items
+        )
+    }
+
     private fun buildRequestPayload(content: Any, maxTokens: Int): String {
         val payload = linkedMapOf<String, Any>(
             "model" to model,
@@ -413,7 +540,7 @@ ${compactOutputSchema()}"""
     }
 
     private fun compactOutputSchema(): String =
-        """{"meal_name":"","total_calories":0,"total_protein":0,"total_fat":0,"total_carbs":0,"total_fiber_g":0,"total_sugars_g":0,"total_saturated_fat_g":0,"total_sodium_mg":0,"total_cholesterol_mg":0,"food_items":[{"name":"","weight_g":0,"calories":0,"protein":0,"fat":0,"carbs":0,"fiber_g":0,"sugars_g":0,"saturated_fat_g":0,"sodium_mg":0,"cholesterol_mg":0}]}"""
+        """{"meal_name":"","total_calories":0,"total_protein":0,"total_fat":0,"total_carbs":0,"total_fiber_g":0,"total_sugars_g":0,"total_saturated_fat_g":0,"total_sodium_mg":0,"total_cholesterol_mg":0,"food_items":[{"name":"","dish":"","weight_g":0,"calories":0,"protein":0,"fat":0,"carbs":0,"fiber_g":0,"sugars_g":0,"saturated_fat_g":0,"sodium_mg":0,"cholesterol_mg":0}]}"""
 
     private fun outputSchemaPrompt(): String = if (isZh) {
         """# Output Format

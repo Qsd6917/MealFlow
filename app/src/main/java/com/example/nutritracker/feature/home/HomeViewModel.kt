@@ -33,6 +33,8 @@ data class MealSection(
 data class HomeUiState(
     val isLoading: Boolean = true,
     val logicalToday: LocalDate = LocalDate.now(),
+    val realToday: LocalDate = LocalDate.now(),
+    val isToday: Boolean = true,
     val calorieGoal: Double = 0.0,
     val caloriesSupplied: Double = 0.0,
     val caloriesBurned: Double = 0.0,
@@ -83,6 +85,7 @@ class HomeViewModel @Inject constructor(
     )
 
     private val resumeTick = MutableStateFlow(0L)
+    private val selectedDateOverride = MutableStateFlow<LocalDate?>(null)
 
     private val prefsFlow: Flow<HomePrefs> = combine(
         combine(
@@ -111,29 +114,31 @@ class HomeViewModel @Inject constructor(
         )
     }
 
-    val state: StateFlow<HomeUiState> = combine(prefsFlow, resumeTick) { prefs, _ ->
-        prefs to dayBoundaryCalc.currentLogicalDay(prefs.dayBoundaryMinutes)
-    }.flatMapLatest { (prefs, today) ->
+    val state: StateFlow<HomeUiState> = combine(prefsFlow, resumeTick, selectedDateOverride) { prefs, _, overrideDate ->
+        val realToday = dayBoundaryCalc.currentLogicalDay(prefs.dayBoundaryMinutes)
+        val activeDate = overrideDate?.takeIf { !it.isAfter(realToday) } ?: realToday
+        Triple(prefs, realToday, activeDate)
+    }.flatMapLatest { (prefs, realToday, activeDate) ->
         val dayOffset = prefs.dayBoundaryMinutes
         combine(
             userRepo.getUserFlow(),
-            intakeRepo.getWithMealByLogicalDayFlow(today, dayOffset),
-            intakeRepo.getWithMealByLogicalDayRangeFlow(today.minusDays(6), today, dayOffset),
-            activityRepo.getByLogicalDayFlow(today, dayOffset),
-            waterRepo.getByLogicalDayFlow(today, dayOffset)
-        ) { user, todayIntakes, weekIntakes, activities, waterEntries ->
+            intakeRepo.getWithMealByLogicalDayFlow(activeDate, dayOffset),
+            intakeRepo.getWithMealByLogicalDayRangeFlow(activeDate.minusDays(6), activeDate, dayOffset),
+            activityRepo.getByLogicalDayFlow(activeDate, dayOffset),
+            waterRepo.getByLogicalDayFlow(activeDate, dayOffset)
+        ) { user, dayIntakes, weekIntakes, activities, waterEntries ->
             val activityBurn = activities.sumOf { it.burnedKcal }
             val calorieGoal = if (user == null) 0.0 else CalorieGoalCalc.getTotalKcalGoal(
                 user = user,
                 userKcalAdjustment = prefs.kcalAdjustment,
                 totalKcalActivities = activityBurn,
-                referenceDate = today
+                referenceDate = activeDate
             )
             val carbsGoal = MacroCalc.getCarbsGoal(calorieGoal, prefs.carbPct)
             val fatGoal = MacroCalc.getFatGoal(calorieGoal, prefs.fatPct)
             val proteinGoal = MacroCalc.getProteinGoal(calorieGoal, prefs.proteinPct)
 
-            val grouped = todayIntakes.groupBy { it.intake.intakeType }
+            val grouped = dayIntakes.groupBy { it.intake.intakeType }
             val sections = IntakeType.entries.map { type ->
                 val list = grouped[type].orEmpty()
                 MealSection(
@@ -154,7 +159,9 @@ class HomeViewModel @Inject constructor(
 
             HomeUiState(
                 isLoading = false,
-                logicalToday = today,
+                logicalToday = activeDate,
+                realToday = realToday,
+                isToday = activeDate == realToday,
                 calorieGoal = calorieGoal,
                 caloriesSupplied = totalSupplied,
                 caloriesBurned = activityBurn,
@@ -175,12 +182,12 @@ class HomeViewModel @Inject constructor(
                 isBelowKcalFloor = user != null && CalorieGoalCalc.isBelowRecommendedFloor(calorieGoal, user),
                 recommendedFloor = if (user == null) 0.0 else CalorieGoalCalc.recommendedFloor(user),
                 useKj = prefs.useKj,
-                dayMicros = sumMicronutrients(todayIntakes, divisor = 1.0),
+                dayMicros = sumMicronutrients(dayIntakes, divisor = 1.0),
                 weeklyAvgMicros = sumMicronutrients(weekIntakes, divisor = 7.0)
             )
         }
     }.onEach { ui ->
-        if (!ui.isLoading && ui.user != null && ui.calorieGoal > 0) {
+        if (!ui.isLoading && ui.isToday && ui.user != null && ui.calorieGoal > 0) {
             trackedDayRepo.saveGoalSnapshot(
                 date = ui.logicalToday,
                 calorieGoal = ui.calorieGoal,
@@ -203,11 +210,27 @@ class HomeViewModel @Inject constructor(
         resumeTick.value = System.currentTimeMillis()
     }
 
+    fun shiftDate(days: Long) {
+        val realToday = state.value.realToday
+        val target = state.value.logicalToday.plusDays(days)
+        selectedDateOverride.value = when {
+            target.isAfter(realToday) -> null
+            target == realToday -> null
+            else -> target
+        }
+    }
+
+    fun goToToday() {
+        selectedDateOverride.value = null
+    }
+
     fun clearAiError() = aiAnalysisManager.clearError()
 
     fun addWater(amountMl: Int) {
         viewModelScope.launch {
-            waterRepo.upsert(WaterIntake(amountMl = amountMl, dateTime = LocalDateTime.now()))
+            val ui = state.value
+            val stamp = if (ui.isToday) LocalDateTime.now() else ui.logicalToday.atTime(12, 0)
+            waterRepo.upsert(WaterIntake(amountMl = amountMl, dateTime = stamp))
             NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
         }
     }
@@ -222,8 +245,8 @@ class HomeViewModel @Inject constructor(
     fun undoLastWaterIntake() {
         viewModelScope.launch {
             val offset = settingsRepo.dayBoundaryMinutes.first()
-            val today = dayBoundaryCalc.currentLogicalDay(offset)
-            if (waterRepo.undoLastInLogicalDay(today, offset)) {
+            val targetDay = state.value.logicalToday
+            if (waterRepo.undoLastInLogicalDay(targetDay, offset)) {
                 NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
             }
         }
@@ -259,8 +282,7 @@ class HomeViewModel @Inject constructor(
 
     fun analyzeTextMeal(description: String, intakeType: IntakeType) {
         viewModelScope.launch {
-            val offset = settingsRepo.dayBoundaryMinutes.first()
-            val targetDate = dayBoundaryCalc.currentLogicalDay(offset)
+            val targetDate = state.value.logicalToday
             aiAnalysisManager.analyzeTextMeal(description, intakeType, targetDate)
         }
     }

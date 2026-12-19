@@ -43,7 +43,7 @@ class MealRepository(
     private val dao: MealDao,
     private val intakeDao: IntakeDao
 ) {
-    suspend fun upsert(meal: Meal): Long = dao.upsert(meal)
+    suspend fun upsert(meal: Meal): Long = dao.upsert(meal).takeIf { it > 0L } ?: meal.id
     suspend fun getById(id: Long): Meal? = dao.getById(id)
     fun getAllFlow(): Flow<List<Meal>> = dao.getAllFlow()
     fun getLibraryFlow(): Flow<List<Meal>> = dao.getLibraryFlow()

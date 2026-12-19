@@ -40,8 +40,7 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     OutlinedTextField(vm.importText, { vm.importText = it }, modifier = Modifier.fillMaxWidth(),
-                        enabled=!vm.busy, minLines = 4, maxLines = 9, shape = RoundedCornerShape(18.dp),
-                        placeholder = { Text("100g香菇  鸡蛋两个\n内酯豆腐200g每百克223千焦") })
+                        enabled=!vm.busy, minLines = 4, maxLines = 9, shape = RoundedCornerShape(18.dp))
                 }
                 item { Text("每项用空格、逗号或换行隔开。支持克数前置、语音输入和包装热量。未注明每百克时，按整份计算。",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -164,7 +163,7 @@ private fun IngredientCard(row: IngredientDraft, enabled:Boolean, change:(Ingred
                 TextButton(onClick={change(row.copy(whole=!row.whole,note="手动标注"))}, enabled=enabled) {
                     Text(if(row.whole) "按百单位填" else "改按整份填")
                 }
-                TextButton(onClick={change(row.copy(kj=!row.kj,note="手动标注"))}, enabled=enabled) {
+                TextButton(onClick={change(row.toggleKj())}, enabled=enabled) {
                     Text(if(row.kj) "改填千卡" else "改填千焦")
                 }
             }

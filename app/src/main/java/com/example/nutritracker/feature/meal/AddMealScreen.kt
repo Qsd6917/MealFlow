@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -89,6 +90,10 @@ fun AddMealScreen(
     val recipes by vm.recipes.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val useKj by vm.useKj.collectAsStateWithLifecycle()
+    val offResults by vm.offResults.collectAsStateWithLifecycle()
+    val offLoading by vm.offLoading.collectAsStateWithLifecycle()
+    val offError by vm.offError.collectAsStateWithLifecycle()
+    val offSearched by vm.offSearched.collectAsStateWithLifecycle()
 
     val aiTasks by vm.aiTasks.collectAsStateWithLifecycle()
     val aiActiveCount by vm.aiActiveCount.collectAsStateWithLifecycle()
@@ -258,20 +263,82 @@ fun AddMealScreen(
                             item {
                                 Text(tr("食物库结果", "Food Library"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                             }
-                            items(librarySearchResults, key = { "lib_${it.id}" }) { m ->
+                            items(librarySearchResults, key = { "lib_${it.id}_${it.name}" }) { m ->
                                 LibraryQuickCard(m, useKj) { quickLogMealTarget = m }
                             }
                         }
-                        if (recipes.isEmpty() && librarySearchResults.isEmpty()) {
+                        if (recipes.isEmpty() && librarySearchResults.isEmpty() && !offSearched) {
                             item {
                                 Text(
                                     text = tr(
-                                        "没有找到？试试自定义食物。",
-                                        "No matches found — try AI Text or Manual entry above"
+                                        "本地未找到？试试在线搜索包装食品或自定义。",
+                                        "No local matches — try Open Food Facts or Manual entry."
                                     ),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 24.dp)
+                                    modifier = Modifier.padding(top = 12.dp, bottom = 4.dp)
+                                )
+                            }
+                        }
+                        item(key = "off_action") {
+                            OutlinedButton(
+                                onClick = { vm.searchOpenFoodFacts() },
+                                enabled = !offLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp)
+                            ) {
+                                if (offLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(tr("正在搜索 Open Food Facts...", "Searching Open Food Facts..."))
+                                } else {
+                                    Icon(Icons.Filled.Public, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        if (offSearched && offError == null) {
+                                            tr("重新搜索 Open Food Facts", "Search Open Food Facts again")
+                                        } else {
+                                            tr("在线搜索 Open Food Facts", "Search Open Food Facts")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        if (offError != null) {
+                            item(key = "off_error") {
+                                Text(
+                                    text = tr("在线搜索失败：${offError}", "Online search failed: ${offError}"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (offResults.isNotEmpty()) {
+                            item(key = "off_header") {
+                                Text(
+                                    tr("Open Food Facts 在线结果", "Open Food Facts"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            itemsIndexed(
+                                offResults,
+                                key = { index, m -> "off_${index}_${m.name}" }
+                            ) { _, m ->
+                                LibraryQuickCard(m, useKj) { quickLogMealTarget = m }
+                            }
+                        } else if (offSearched && !offLoading && offError == null) {
+                            item(key = "off_empty") {
+                                Text(
+                                    text = tr("Open Food Facts 未找到匹配商品", "No Open Food Facts matches found"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                 )
                             }
                         }
@@ -1123,6 +1190,7 @@ private fun RecipeQuickCard(recipe: RecipeWithIngredients, useKj: Boolean, onCli
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PortionLogDialog(
     meal: Meal,
@@ -1130,6 +1198,7 @@ fun PortionLogDialog(
     onDismiss: () -> Unit,
     onConfirm: (Double) -> Unit
 ) {
+    val isVirtualWholePortion = meal.foodItemsJson != null && meal.portionLabel == "整份" && meal.portionGrams == 100.0
     var gramsStr by remember { mutableStateOf((meal.portionGrams ?: 100.0).roundToInt().toString()) }
     val grams = gramsStr.toDoubleOrNull() ?: 0.0
     AlertDialog(
@@ -1138,12 +1207,22 @@ fun PortionLogDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (meal.portionGrams != null && !meal.portionLabel.isNullOrBlank()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         listOf(0.5, 1.0, 2.0).forEach { mult ->
                             val g = (meal.portionGrams * mult).roundToInt()
                             SuggestionChip(
                                 onClick = { gramsStr = g.toString() },
-                                label = { Text("${mult} ${meal.portionLabel} (${g}g)") }
+                                label = {
+                                    Text(
+                                        text = if (isVirtualWholePortion) "${(mult * 100).roundToInt()}%"
+                                        else "${mult} ${meal.portionLabel} (${g}g)",
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             )
                         }
                     }
@@ -1151,7 +1230,12 @@ fun PortionLogDialog(
                 OutlinedTextField(
                     value = gramsStr,
                     onValueChange = { gramsStr = it },
-                    label = { Text(tr("食用克重 (g)", "Serving weight (g)")) },
+                    label = {
+                        Text(
+                            if (isVirtualWholePortion) tr("食用比例 (%)", "Portion (%)")
+                            else tr("食用克重 (g)", "Serving weight (g)")
+                        )
+                    },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
@@ -1173,6 +1257,7 @@ fun PortionLogDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RecipeLogDialog(
     recipe: RecipeWithIngredients,
@@ -1190,12 +1275,21 @@ fun RecipeLogDialog(
         title = { Text(tr("记入食谱：${recipe.recipe.name}", "Log Recipe: ${recipe.recipe.name}")) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     listOf(0.5, 1.0, 1.5, 2.0).forEach { s ->
                         FilterChip(
                             selected = servings == s,
                             onClick = { servingsStr = s.toString() },
-                            label = { Text(tr("${s}份", "${s}x")) }
+                            label = {
+                                Text(
+                                    text = tr("${s}份", "${s}x"),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         )
                     }
                 }
