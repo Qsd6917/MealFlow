@@ -4,8 +4,9 @@
 
 ## 已确认
 
-- 2026-12-23 **真机交互复测与 Issue 验收关闭（#2–#10 已关闭，#1 待前台空闲补测）**：
-  - 在小米真机以只读/草稿态逐项核验（零个人记录写入、零真实 AI API 调用）：
+- 2026-12-23 **真机交互复测与 Issue 验收全部关闭（#1–#10 全部关闭）**：
+  - 在小米真机以只读/草稿态与隔离测试包逐项核验（零个人记录写入、零真实 AI API 调用）：
+    - **#1** 升级 `gradle/libs.versions.toml` 中 `espressoCore` 至 `3.7.0`（适配 Android 17 / API 37 `InputManager` 变更，仅测试依赖），修正 `UiDialogVerificationTest` 的 Material3 `Checkbox` 断言选择器（区分 `FilterChip`），小米真机运行全部 **9 项隔离仪器测试全部通过（5.131s：`ExampleInstrumentedTest` 1 + `MealFlowRegressionTest` 7 + `UiDialogVerificationTest` 1）**，覆盖删空最后一项、禁用确认、拼音 `wwc` 引用个人库「娃娃菜」、未命中提示、`100 kcal ↔ 418.4 kJ` 换算、勾选同步建立个人库及 `onConfirm` 回调；临时测试包 `dev.qdy.mealdiary.test` 已卸载。已关闭。
     - **#2** 首页早餐编辑页确认「同步更新到食物库」默认关闭、自动换算与 `kcal/kJ` 切换控件正常（未保存）；配合 `MealFlowRegressionTest` 内存 Room 回归测试已关闭。
     - **#3** 清单「试用示例 + 仅本地」预览、`内酯豆腐` `kJ↔kcal` 与 `每百单位↔整份` 换算、删展开项不误展开下一项、返回保留原文、复用「三鲜汤」`50%` 折半（`211.5 千卡`）、成品重 `500` 与 `501%` 越界提示及确认按钮禁用全部实测通过，已关闭。
     - **#4** 参考库单行占位符与简体分类标签（`私家菜`/`鱼贝类`/`肉类` 等）核验通过，已关闭。
@@ -15,7 +16,6 @@
     - **#8** 添加活动（收起详情卡→清分类→退回首页并保持「饮水与运动」展开）、食物库参考库（收起输入法→清分类→退出）、清单预览返回保留原文全部通过，已关闭。
     - **#9** 趋势页「餐食相册 (2)」实测 2 张真实餐食照片详情卡片、三大营养素占比、食材明细与左右滑动切换，已关闭。
     - **#10** 设置 AI 弹窗（192px 单行）、活动页、参考库与记一餐「常用」页单行占位符核验通过，已关闭。
-  - **#1** 已补充真机 Compose UI 测试 `UiDialogVerificationTest.kt` 且 `:app:assembleDebugAndroidTest` 编译通过；因执行时手机前台切换至其他应用未继续抢占屏幕，已停止测试并卸载 `dev.qdy.mealdiary.test`，保持 #1 为 OPEN 待空闲补测。
 
 - 2026-12-23 **#3 记餐页与组合菜品换算、复用与展示修复**：
   - 统一 `DishSnapshot` 份量辅助（`isVirtualWholePortion` / `formatIntakeAmount`）：记餐页 `MealIntakeCard`、日记页 `DiaryIntakeCard`、趋势相册 `MealPhotoItem`/`MealPhotoDetailDialog` 及 `RecentIntakesRow` 复用统一口径，虚拟整份显示百分比、液体正确保留 `ml`，展开食材明细按 `ingredientScale` 等比折算并隐藏 `0g` 未计项的克重/热量。

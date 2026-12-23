@@ -127,7 +127,9 @@ class UiDialogVerificationTest {
         composeRule.onNodeWithText("每100g热量 (kcal)").assertTextContains("100")
         // Verify save-to-library checkbox is already checked for unmatched manual food, then save.
         composeRule.onNodeWithText("同时建立到个人食物库", substring = true).performScrollTo().assertIsDisplayed()
-        composeRule.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox)).assertIsOn()
+        composeRule.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox) and isToggleable()
+        ).assertIsOn()
         composeRule.onAllNodesWithText("添加").onLast().performClick()
 
         composeRule.waitUntil(timeoutMillis = 3000) {
