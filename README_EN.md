@@ -1,3 +1,5 @@
+<img src="images/mealflow.svg" width="88" alt="MealFlow">
+
 # MealFlow · 食序
 
 [简体中文](README.md) | English
