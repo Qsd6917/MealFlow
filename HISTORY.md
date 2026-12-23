@@ -1,5 +1,14 @@
 # 食序变更历史
 
+## 2026-12-23 · R8 与小组件隐患修复、趋势 90 天/7 日均重、模板管理、孤立照片清理、自动备份与相机三模式
+
+- **R8 混淆与桌面小组件隐患修复**：补齐 `FoodRefEntry`、`BarcodeFoodEntry`、`PersonalPortion`、`DishTemplateEntry`、`NutritionLabelAiResult` 的 `@SerializedName` 与 `proguard-rules.pro` `-keep` 规则（Release R8 `mapping.txt` 复核通过）；`NutriTrackerWidget` 接入 `waterGoalAuto` 与 `WaterGoalCalc.effectiveGoalMl`。
+- **趋势页 90 天周期与 7 日移动平均体重**：新增 `近90天` 周期、`CalorieBarChart` 密集柱宽自适应、`WeightLineChart` 叠加自然日 7 天滑动窗口均线与热量缺口对照，并融入 AI 饮食复盘摘要。
+- **常用模板轻量管理与孤立照片清理**：新增 `DishTemplates`（置顶/隐藏/重命名，纳入 ZIP 备份与回滚）与 `DishTemplateManageDialog`；新增 `OrphanPhotoCleaner` 与设置页两步扫描确认清理入口（保护活跃/归档引用与待确认任务）。
+- **定时自动本地备份**：新增 `AutoBackupWorker`（支持每天/3天/7天/14天、保留 3/5/10 份、SAF 外部目录或应用专属目录兜底、立即备份与严格正则滚动清理）。
+- **相机扫条码与拍营养成分表**：引入离线 `zxing-core`，升级 `CameraCaptureScreen` 支持 `拍餐食 / 扫条码 / 营养表` 三模式与相册识别条码，新增 `AiFoodAnalyzer.analyzeNutritionLabel` 识别包装营养成分表并回填绑定条码。
+- 新增 8 项单元测试；77 项单元测试、隔离 Debug 构建、Release R8 构建与小米真机覆盖安装均通过。
+
 ## 2026-12-23 · 记餐页与组合菜品换算、复用与展示修复（#3）
 
 - 统一 `DishSnapshot` 的 `isVirtualWholePortion` / `formatIntakeAmount` 辅助，同步修复记餐页 `MealIntakeCard`、日记页 `DiaryIntakeCard`、趋势餐食相册详情与「近期常吃」的百分比 / `ml` 展示与 `ingredientScale` 等比折算。

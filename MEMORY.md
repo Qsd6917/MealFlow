@@ -23,7 +23,11 @@
 - 清单导入与「常用」搜索统一遵循 `IngredientParser.resolveFood` 优先级：`输入标注 > 个人食物库（收藏优先） > 参考食物库 > 内置 pantry 离线兜底`。非标准常用份量由 `IngredientParser.commonPortions` / `estimatePortionGrams` 提供可编辑参考值。
 - feature/meal/OpenFoodFactsClient 使用 `https://search.openfoodfacts.org/search`（旧 `cgi/search.pl` 常返回 `HTTP 503`），解析优先 `hits`（兼容 `products`）与 `brands` 数组标签，支持 `energy-kj_100g` 及 `sodium_100g`/`salt_100g` 换算。
 - feature/analytics 下的 AI 饮食复盘使用 SHA-256 周期指纹缓存（前缀 `review_v2_`，`max_tokens = 1500`，`finish_reason == "length"` 且过短时不写入缓存）。
-- `PersonalPortions`（`personal_portions.json`）与 `PersonalBarcodes`（`personal_barcodes.json`）均随 `NutriTrackerApp` 启动异步加载，并由 `DataExportManager` 在 `ImportScope.includeDiet` 下随 ZIP 备份/合并恢复；`IngredientParser.estimatePortionGrams` 优先读取个人校准值，再回落全局 `commonPortions`。
-- `OpenFoodFactsClient.lookupBarcode` 使用 `https://world.openfoodfacts.org/api/v2/product/<code>.json`；未命中时引导 `NutritionLabelParser` 解析营养表并绑定条码。
+- `PersonalPortions`（`personal_portions.json`）、`PersonalBarcodes`（`personal_barcodes.json`）与 `DishTemplates`（`dish_templates.json`）均随 `NutriTrackerApp` 启动异步加载，并由 `DataExportManager` / `RestoreFiles` 在 `ImportScope.includeDiet` 下随 ZIP 备份/合并恢复与事务回滚；`IngredientParser.estimatePortionGrams` 优先读取个人校准值，再回落全局 `commonPortions`；`AddMealViewModel.rankRecentDishes` 结合 `DishTemplates` 处理置顶/隐藏/重命名。
+- `CameraCaptureScreen` 支持 `FOOD / BARCODE / NUTRITION_LABEL` 三模式：条码扫描使用纯 Java 离线 `zxing-core` + `BarcodeDecoder`（CameraX `ImageAnalysis` 与相册选图均支持，零 GMS 依赖）；拍营养表通过 `AiFoodAnalyzer.analyzeNutritionLabel` 提取并回填到 `AddMealScreen` 营养表解析弹窗（不改动 `NutritionLabelParser` 既有 `ml` 拒绝契约）。
+- `OpenFoodFactsClient.lookupBarcode` 使用 `https://world.openfoodfacts.org/api/v2/product/<code>.json`；未命中时引导 `NutritionLabelParser` 或拍营养表建档并绑定条码。
+- `worker/AutoBackupWorker` 负责定时自动本地备份（`WorkManager` + SAF `DocumentFile` 持久化目录或应用专属目录兜底），滚动清理严格仅匹配 `^MealFlow_auto_\d{8}_\d{6}\.zip$`。
+- `util/OrphanPhotoCleaner` 扫描 `filesDir/meal_thumbnails` 时必须合并 `mealRepo.getAll()`（含已归档历史记录）与 `aiAnalysisManager.tasks` 的存活引用并保留 60 秒宽限期。
+- `NutriTrackerWidget` 通过 `WaterGoalCalc.effectiveGoalMl` 同步自动推荐饮水目标；所有 Gson 持久化和传输数据类需同时带 `@SerializedName` 并在 `app/proguard-rules.pro` 保持 `-keep`。
 - data/DataExportManager 支持 `ImportScope` 分模块选择与合并模式（跳过重复记录）。
 - 工程协作与分诊配置位于 docs/agents/（issue-tracker.md、triage-labels.md、domain.md），由 AGENTS.md 末尾索引。

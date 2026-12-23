@@ -4,6 +4,15 @@
 
 ## 已确认
 
+- 2026-12-23 **R8/小组件隐患修复 + 4 项核心能力落地（构建/77 项单测/Release R8/覆盖安装均通过）**：
+  - **R8 混淆规则修复**：为 `FoodRefEntry`、`BarcodeFoodEntry`、`PersonalPortion`、`DishTemplateEntry`、`NutritionLabelAiResult` 补齐 `@SerializedName` 与 `app/proguard-rules.pro` `-keep` 规则；执行隔离目录 `:app:assembleRelease`（含 `minifyReleaseWithR8` 与 `lintVitalRelease`）构建通过，并在 `mapping.txt` 确认 5 个 Gson 数据类均完整保留未被混淆。
+  - **桌面小组件饮水目标口径统一**：`NutriTrackerWidget` 接入 `settings.waterGoalAuto` 与 `WaterGoalCalc.effectiveGoalMl`，与首页/日记/设置页保持一致。
+  - **趋势页「7 日移动平均体重」与「90 天」周期**：`AnalyticsRange` 新增 `QUARTER(90)`，顶栏改为上下分层防窄屏挤压；`CalorieBarChart` 适配 90 根柱子防粘连；`AnalyticsViewModel.computeWeightTrendPoints` 按自然日 7 天滑动窗口（含前 6 天历史预热）计算均线，`WeightLineChart` 叠加绘制 7 日均线与图例，卡片顶部对照显示 7 日均重变化与日均热量差，并纳入 AI 饮食复盘摘要。
+  - **常用模板轻量管理与孤立照片清理**：新增 `DishTemplates`（`dish_templates.json`，接入启动加载、`DataExportManager` 导出与 `RestoreFiles` 事务回滚）与 `DishTemplateManageDialog`，支持置顶、隐藏/恢复与显示重命名（不影响历史记录）；新增 `OrphanPhotoCleaner` 与设置页「清理未引用照片」两步只读扫描/确认删除入口（严格保护活跃与已归档 `Meal` 引用、待确认 AI 任务照片及 60 秒内新建文件）。
+  - **定时自动本地备份**：引入 `androidx.documentfile:documentfile:1.0.1`，新增 `AutoBackupWorker` / `AutoBackupRunner` / `AutoBackupScheduler` 与设置页「定时自动本地备份」配置（支持每天/3天/7天/14天、保留 3/5/10 份、SAF 目录持久化授权或应用专属目录兜底、立即备份），滚动清理严格仅匹配 `MealFlow_auto_yyyyMMdd_HHmmss.zip`。
+  - **相机扫条形码 + 拍包装营养成分表**：引入离线 `com.google.zxing:core:3.5.3` 与 `BarcodeDecoder`，`CameraCaptureScreen` 升级为 `拍餐食 / 扫条码 / 营养表` 三模式（支持 CameraX `ImageAnalysis` 实时扫条码与相册选图扫条码）；`AiFoodAnalyzer` 新增 `analyzeNutritionLabel` 与 `NutritionLabelAiResult`，打通从相机或「常用」页扫码/拍营养表自动回填到营养成分表解析弹窗并绑定条码的闭环。
+  - **验证区分**：隔离目录 Debug 构建与 **77 项单元测试全部通过**（含新增 `NewFeaturesTest` 8 项单测）；隔离目录 `:app:assembleRelease`（R8 混淆 + LintVital）通过且 `mapping.txt` 复核通过；覆盖安装到小米真机（`dev.qdy.mealdiary` `1.5.0 (8)`）并确认前台启动成功、logcat 无崩溃/ANR。因真机前台正由用户使用，未抢占屏幕做真机逐页交互点击与真实 AI API 实测。
+
 - 2026-12-23 **真机交互复测与 Issue 验收全部关闭（#1–#10 全部关闭）**：
   - 在小米真机以只读/草稿态与隔离测试包逐项核验（零个人记录写入、零真实 AI API 调用）：
     - **#1** 升级 `gradle/libs.versions.toml` 中 `espressoCore` 至 `3.7.0`（适配 Android 17 / API 37 `InputManager` 变更，仅测试依赖），修正 `UiDialogVerificationTest` 的 Material3 `Checkbox` 断言选择器（区分 `FilterChip`），小米真机运行全部 **9 项隔离仪器测试全部通过（5.131s：`ExampleInstrumentedTest` 1 + `MealFlowRegressionTest` 7 + `UiDialogVerificationTest` 1）**，覆盖删空最后一项、禁用确认、拼音 `wwc` 引用个人库「娃娃菜」、未命中提示、`100 kcal ↔ 418.4 kJ` 换算、勾选同步建立个人库及 `onConfirm` 回调；临时测试包 `dev.qdy.mealdiary.test` 已卸载。已关闭。
