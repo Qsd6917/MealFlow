@@ -60,6 +60,8 @@ fun SettingsScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val exportStatus by vm.exportStatus.collectAsStateWithLifecycle()
     val importStatus by vm.importStatus.collectAsStateWithLifecycle()
+    val autoBackupRunning by vm.autoBackupRunning.collectAsStateWithLifecycle()
+    val orphanPhotoState by vm.orphanPhotoState.collectAsStateWithLifecycle()
     val isDark = LocalUseDarkTheme.current
     val successColor = if (isDark) SuccessColorDark else SuccessColor
     val context = LocalContext.current
@@ -102,6 +104,12 @@ fun SettingsScreen(
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? -> uri?.let { pendingImportUri = it } }
+
+    val autoBackupDirLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        uri?.let { vm.setAutoBackupTreeUri(it) }
+    }
 
     Column(
         modifier = Modifier
@@ -604,6 +612,144 @@ fun SettingsScreen(
             )
         }
 
+        // 定时自动本地备份
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation)
+        ) {
+            Column(modifier = Modifier.padding(Dimens.CardInnerPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(tr("定时自动本地备份", "Scheduled Local Backup"), fontWeight = FontWeight.Medium)
+                        val summaryText = if (state.autoBackupLastTimeMs > 0L) {
+                            val dt = remember(state.autoBackupLastTimeMs) {
+                                java.time.Instant.ofEpochMilli(state.autoBackupLastTimeMs)
+                                    .atZone(java.time.ZoneId.systemDefault())
+                                    .toLocalDateTime()
+                                    .format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+                            }
+                            "$dt · ${state.autoBackupLastStatus}"
+                        } else {
+                            tr("自动滚动保留最近 N 份 ZIP 备份", "Keep latest N rolling ZIP backups")
+                        }
+                        Text(
+                            summaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = state.autoBackupEnabled,
+                        onCheckedChange = { vm.setAutoBackupEnabled(it) }
+                    )
+                }
+
+                if (state.autoBackupEnabled) {
+                    HorizontalDivider()
+                    Text(tr("备份周期", "Interval"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(1 to tr("每天", "Daily"), 3 to tr("每3天", "3 days"), 7 to tr("每7天", "7 days"), 14 to tr("每14天", "14 days")).forEach { (days, label) ->
+                            FilterChip(
+                                selected = state.autoBackupIntervalDays == days,
+                                onClick = { vm.setAutoBackupIntervalDays(days) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Text(tr("保留份数", "Keep count"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(3, 5, 10).forEach { count ->
+                            FilterChip(
+                                selected = state.autoBackupKeepCount == count,
+                                onClick = { vm.setAutoBackupKeepCount(count) },
+                                label = { Text(tr("$count 份", "$count")) }
+                            )
+                        }
+                    }
+
+                    val folderDisplay = remember(state.autoBackupTreeUri, isZh) {
+                        if (state.autoBackupTreeUri.isBlank()) {
+                            LocaleHelper.tr(isZh, "应用专属备份目录", "App backup folder")
+                        } else {
+                            runCatching {
+                                Uri.parse(state.autoBackupTreeUri).lastPathSegment
+                                    ?.substringAfter(':')
+                                    ?.takeIf { it.isNotBlank() }
+                            }.getOrNull() ?: LocaleHelper.tr(isZh, "已选自定义目录", "Custom folder")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = tr("位置：$folderDisplay", "Folder: $folderDisplay"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (state.autoBackupTreeUri.isNotBlank()) {
+                            TextButton(onClick = { vm.setAutoBackupTreeUri(null) }) { Text(tr("默认", "Default")) }
+                        }
+                        TextButton(onClick = { autoBackupDirLauncher.launch(null) }) { Text(tr("选择目录", "Folder")) }
+                    }
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        if (autoBackupRunning) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            OutlinedButton(onClick = { vm.runAutoBackupNow() }) {
+                                Text(tr("立即备份", "Backup Now"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 清理未引用照片
+        ElevatedCard(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+            elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation)
+        ) {
+            ListItem(
+                headlineContent = { Text(tr("清理未引用照片", "Clean Unreferenced Photos"), fontWeight = FontWeight.Medium) },
+                supportingContent = {
+                    Column {
+                        Text(tr("扫描已被删除记录遗留的缩略图文件（保留活跃与归档引用）", "Scan orphaned meal thumbnails safely"))
+                        orphanPhotoState.message?.let { msg ->
+                            Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                },
+                trailingContent = {
+                    if (orphanPhotoState.isBusy) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        TextButton(onClick = { vm.scanOrphanPhotos() }) { Text(tr("扫描", "Scan")) }
+                    }
+                },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+            )
+        }
+
         // ── 关于与科学依据 ────────────────────────────────────────────────
         SectionTitle(icon = Icons.Filled.Info, title = tr("关于与科学依据", "About & Sources"))
 
@@ -670,6 +816,29 @@ fun SettingsScreen(
         }
 
         Spacer(modifier = Modifier.height(Dimens.SectionSpacing))
+    }
+
+    if (orphanPhotoState.showConfirmDialog) {
+        val count = orphanPhotoState.scannedFiles.size
+        val sizeText = com.example.nutritracker.util.OrphanPhotoCleaner.formatBytes(orphanPhotoState.scannedBytes)
+        AlertDialog(
+            onDismissRequest = { vm.dismissOrphanConfirm() },
+            title = { Text(tr("确认清理未引用照片", "Clean Unreferenced Photos")) },
+            text = {
+                Text(
+                    tr(
+                        "发现 $count 张不再被任何餐食记录（含已归档）或待确认识别任务引用的照片，共 $sizeText。清理后不可恢复，是否继续？",
+                        "Found $count unreferenced photo(s) totaling $sizeText. This cannot be undone. Continue?"
+                    )
+                )
+            },
+            confirmButton = {
+                Button(onClick = { vm.cleanOrphanPhotos() }) { Text(tr("清理", "Clean")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissOrphanConfirm() }) { Text(tr("取消", "Cancel")) }
+            }
+        )
     }
 
     pendingImportUri?.let { uri ->

@@ -33,6 +33,7 @@ class NutriTrackerApp : Application() {
             runCatching { com.example.nutritracker.feature.meal.FoodReferenceDb.load(this@NutriTrackerApp) }
             runCatching { com.example.nutritracker.feature.meal.PersonalPortions.load(this@NutriTrackerApp) }
             runCatching { com.example.nutritracker.feature.meal.PersonalBarcodes.load(this@NutriTrackerApp) }
+            runCatching { com.example.nutritracker.feature.meal.DishTemplates.load(this@NutriTrackerApp) }
             runCatching {
                 val mealOn = settingsRepo.mealReminderEnabled.first()
                 val waterOn = settingsRepo.waterReminderEnabled.first()
@@ -45,6 +46,14 @@ class NutriTrackerApp : Application() {
                         dinnerMin = settingsRepo.dinnerReminderMin.first(),
                         waterEnabled = waterOn,
                         waterIntervalMin = settingsRepo.waterReminderIntervalMin.first()
+                    )
+                }
+                val autoBackupOn = settingsRepo.autoBackupEnabled.first()
+                if (autoBackupOn) {
+                    com.example.nutritracker.worker.AutoBackupScheduler.sync(
+                        context = this@NutriTrackerApp,
+                        enabled = true,
+                        intervalDays = settingsRepo.autoBackupIntervalDays.first()
                     )
                 }
             }

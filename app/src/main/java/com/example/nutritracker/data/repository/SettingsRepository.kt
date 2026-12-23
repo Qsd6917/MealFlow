@@ -56,6 +56,12 @@ class SettingsRepository @Inject constructor(
         val DINNER_REMINDER_MIN = intPreferencesKey("dinner_reminder_min")
         val WATER_REMINDER_ENABLED = booleanPreferencesKey("water_reminder_enabled")
         val WATER_REMINDER_INTERVAL_MIN = intPreferencesKey("water_reminder_interval_min")
+        val AUTO_BACKUP_ENABLED = booleanPreferencesKey("auto_backup_enabled")
+        val AUTO_BACKUP_INTERVAL_DAYS = intPreferencesKey("auto_backup_interval_days")
+        val AUTO_BACKUP_KEEP_COUNT = intPreferencesKey("auto_backup_keep_count")
+        val AUTO_BACKUP_TREE_URI = stringPreferencesKey("auto_backup_tree_uri")
+        val AUTO_BACKUP_LAST_TIME_MS = longPreferencesKey("auto_backup_last_time_ms")
+        val AUTO_BACKUP_LAST_STATUS = stringPreferencesKey("auto_backup_last_status")
     }
 
     val dayBoundaryMinutes: Flow<Int> = context.dataStore.data.map {
@@ -106,6 +112,12 @@ class SettingsRepository @Inject constructor(
     val dinnerReminderMin: Flow<Int> = context.dataStore.data.map { it[Keys.DINNER_REMINDER_MIN] ?: (18 * 60 + 30) }
     val waterReminderEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.WATER_REMINDER_ENABLED] ?: false }
     val waterReminderIntervalMin: Flow<Int> = context.dataStore.data.map { (it[Keys.WATER_REMINDER_INTERVAL_MIN] ?: 120).coerceAtLeast(30) }
+    val autoBackupEnabled: Flow<Boolean> = context.dataStore.data.map { it[Keys.AUTO_BACKUP_ENABLED] ?: false }
+    val autoBackupIntervalDays: Flow<Int> = context.dataStore.data.map { (it[Keys.AUTO_BACKUP_INTERVAL_DAYS] ?: 7).coerceIn(1, 30) }
+    val autoBackupKeepCount: Flow<Int> = context.dataStore.data.map { (it[Keys.AUTO_BACKUP_KEEP_COUNT] ?: 5).coerceIn(1, 30) }
+    val autoBackupTreeUri: Flow<String> = context.dataStore.data.map { it[Keys.AUTO_BACKUP_TREE_URI] ?: "" }
+    val autoBackupLastTimeMs: Flow<Long> = context.dataStore.data.map { it[Keys.AUTO_BACKUP_LAST_TIME_MS] ?: 0L }
+    val autoBackupLastStatus: Flow<String> = context.dataStore.data.map { it[Keys.AUTO_BACKUP_LAST_STATUS] ?: "" }
 
     suspend fun setDayBoundaryMinutes(v: Int) = context.dataStore.edit {
         it[Keys.DAY_BOUNDARY_MINUTES] = v.coerceIn(0, 1439)
@@ -162,6 +174,14 @@ class SettingsRepository @Inject constructor(
     suspend fun setDinnerReminderMin(min: Int) = context.dataStore.edit { it[Keys.DINNER_REMINDER_MIN] = min.coerceIn(0, 1439) }
     suspend fun setWaterReminderEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.WATER_REMINDER_ENABLED] = enabled }
     suspend fun setWaterReminderIntervalMin(min: Int) = context.dataStore.edit { it[Keys.WATER_REMINDER_INTERVAL_MIN] = min.coerceIn(30, 480) }
+    suspend fun setAutoBackupEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_BACKUP_ENABLED] = enabled }
+    suspend fun setAutoBackupIntervalDays(days: Int) = context.dataStore.edit { it[Keys.AUTO_BACKUP_INTERVAL_DAYS] = days.coerceIn(1, 30) }
+    suspend fun setAutoBackupKeepCount(count: Int) = context.dataStore.edit { it[Keys.AUTO_BACKUP_KEEP_COUNT] = count.coerceIn(1, 30) }
+    suspend fun setAutoBackupTreeUri(uri: String) = context.dataStore.edit { it[Keys.AUTO_BACKUP_TREE_URI] = uri }
+    suspend fun setAutoBackupLastResult(timeMs: Long, status: String) = context.dataStore.edit {
+        it[Keys.AUTO_BACKUP_LAST_TIME_MS] = timeMs
+        it[Keys.AUTO_BACKUP_LAST_STATUS] = status
+    }
 
     private fun parseQuickAmounts(raw: String?): List<Int> {
         if (raw.isNullOrBlank()) return listOf(150, 250, 350, 500)

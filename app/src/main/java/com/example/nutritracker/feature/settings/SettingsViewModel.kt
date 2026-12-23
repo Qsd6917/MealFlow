@@ -1,6 +1,7 @@
 package com.example.nutritracker.feature.settings
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -8,12 +9,18 @@ import com.example.nutritracker.data.DataExportManager
 import com.example.nutritracker.data.entity.AppLanguage
 import com.example.nutritracker.data.entity.ThemeMode
 import com.example.nutritracker.data.entity.User
+import com.example.nutritracker.data.repository.MealRepository
 import com.example.nutritracker.data.repository.SettingsRepository
 import com.example.nutritracker.data.repository.UserRepository
+import com.example.nutritracker.feature.camera.AiAnalysisManager
 import com.example.nutritracker.util.LocaleHelper
+import com.example.nutritracker.util.OrphanPhotoCleaner
 import com.example.nutritracker.util.WaterGoalCalc
 import com.example.nutritracker.widget.NutriTrackerWidgetUpdater
+import com.example.nutritracker.worker.AutoBackupRunner
+import com.example.nutritracker.worker.AutoBackupScheduler
 import com.example.nutritracker.worker.ReminderScheduler
+import java.io.File
 import com.google.gson.Gson
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +35,14 @@ import javax.inject.Inject
 
 enum class TestStatus { IDLE, TESTING, SUCCESS, FAILURE }
 enum class ExportImportStatus { IDLE, RUNNING, SUCCESS, FAILURE }
+
+data class OrphanPhotoState(
+    val isBusy: Boolean = false,
+    val scannedFiles: List<File> = emptyList(),
+    val scannedBytes: Long = 0L,
+    val showConfirmDialog: Boolean = false,
+    val message: String? = null
+)
 
 data class SettingsState(
     val dayBoundaryMinutes: Int = 0,
@@ -53,7 +68,13 @@ data class SettingsState(
     val lunchReminderMin: Int = 750,
     val dinnerReminderMin: Int = 1110,
     val waterReminderEnabled: Boolean = false,
-    val waterReminderIntervalMin: Int = 120
+    val waterReminderIntervalMin: Int = 120,
+    val autoBackupEnabled: Boolean = false,
+    val autoBackupIntervalDays: Int = 7,
+    val autoBackupKeepCount: Int = 5,
+    val autoBackupTreeUri: String = "",
+    val autoBackupLastTimeMs: Long = 0L,
+    val autoBackupLastStatus: String = ""
 )
 
 @HiltViewModel
@@ -61,6 +82,8 @@ class SettingsViewModel @Inject constructor(
     private val app: Application,
     private val settingsRepo: SettingsRepository,
     private val userRepo: UserRepository,
+    private val mealRepo: MealRepository,
+    private val aiAnalysisManager: AiAnalysisManager,
     private val exportManager: DataExportManager,
     private val okHttpClient: OkHttpClient,
     private val gson: Gson
@@ -85,6 +108,14 @@ class SettingsViewModel @Inject constructor(
         val user: User?
     )
     private data class ReminderPart(val mealOn: Boolean, val bMin: Int, val lMin: Int, val dMin: Int, val waterOn: Boolean, val waterInterval: Int)
+    private data class AutoBackupPart(
+        val enabled: Boolean,
+        val intervalDays: Int,
+        val keepCount: Int,
+        val treeUri: String,
+        val lastTimeMs: Long,
+        val lastStatus: String
+    )
 
     private val calcFlow = combine(
         settingsRepo.dayBoundaryMinutes,
@@ -129,12 +160,28 @@ class SettingsViewModel @Inject constructor(
         ReminderPart(m.first, m.second, m.third, w.first, w.second, w.third)
     }
 
+    private val autoBackupFlow = combine(
+        combine(
+            settingsRepo.autoBackupEnabled,
+            settingsRepo.autoBackupIntervalDays,
+            settingsRepo.autoBackupKeepCount
+        ) { enabled, interval, keep -> Triple(enabled, interval, keep) },
+        combine(
+            settingsRepo.autoBackupTreeUri,
+            settingsRepo.autoBackupLastTimeMs,
+            settingsRepo.autoBackupLastStatus
+        ) { uri, lastTime, lastStatus -> Triple(uri, lastTime, lastStatus) }
+    ) { cfg, meta ->
+        AutoBackupPart(cfg.first, cfg.second, cfg.third, meta.first, meta.second, meta.third)
+    }
+
     val state: StateFlow<SettingsState> = combine(
         calcFlow,
         aiFlow,
         prefsFlow,
-        reminderFlow
-    ) { calc, ai, prefs, rem ->
+        reminderFlow,
+        autoBackupFlow
+    ) { calc, ai, prefs, rem, backup ->
         SettingsState(
             dayBoundaryMinutes = calc.dayBnd,
             kcalAdjustment = calc.kcalAdj,
@@ -159,7 +206,13 @@ class SettingsViewModel @Inject constructor(
             lunchReminderMin = rem.lMin,
             dinnerReminderMin = rem.dMin,
             waterReminderEnabled = rem.waterOn,
-            waterReminderIntervalMin = rem.waterInterval
+            waterReminderIntervalMin = rem.waterInterval,
+            autoBackupEnabled = backup.enabled,
+            autoBackupIntervalDays = backup.intervalDays,
+            autoBackupKeepCount = backup.keepCount,
+            autoBackupTreeUri = backup.treeUri,
+            autoBackupLastTimeMs = backup.lastTimeMs,
+            autoBackupLastStatus = backup.lastStatus
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsState())
 
@@ -445,6 +498,112 @@ class SettingsViewModel @Inject constructor(
 
     private val _importStatus = MutableStateFlow(ExportImportStatus.IDLE to "")
     val importStatus: StateFlow<Pair<ExportImportStatus, String>> = _importStatus.asStateFlow()
+
+    private val _autoBackupRunning = MutableStateFlow(false)
+    val autoBackupRunning: StateFlow<Boolean> = _autoBackupRunning.asStateFlow()
+
+    private val _orphanPhotoState = MutableStateFlow(OrphanPhotoState())
+    val orphanPhotoState: StateFlow<OrphanPhotoState> = _orphanPhotoState.asStateFlow()
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setAutoBackupEnabled(enabled)
+            val days = settingsRepo.autoBackupIntervalDays.first()
+            AutoBackupScheduler.sync(app, enabled, days)
+        }
+    }
+
+    fun setAutoBackupIntervalDays(days: Int) {
+        viewModelScope.launch {
+            val safe = days.coerceIn(1, 30)
+            settingsRepo.setAutoBackupIntervalDays(safe)
+            if (settingsRepo.autoBackupEnabled.first()) {
+                AutoBackupScheduler.sync(app, true, safe)
+            }
+        }
+    }
+
+    fun setAutoBackupKeepCount(count: Int) {
+        viewModelScope.launch {
+            settingsRepo.setAutoBackupKeepCount(count.coerceIn(1, 30))
+        }
+    }
+
+    fun setAutoBackupTreeUri(uri: Uri?) {
+        viewModelScope.launch {
+            if (uri == null) {
+                settingsRepo.setAutoBackupTreeUri("")
+                return@launch
+            }
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            runCatching { app.contentResolver.takePersistableUriPermission(uri, flags) }
+            settingsRepo.setAutoBackupTreeUri(uri.toString())
+        }
+    }
+
+    fun runAutoBackupNow() {
+        if (_autoBackupRunning.value) return
+        viewModelScope.launch {
+            _autoBackupRunning.value = true
+            try {
+                AutoBackupRunner.runBackup(app, exportManager, settingsRepo)
+            } finally {
+                _autoBackupRunning.value = false
+            }
+        }
+    }
+
+    fun scanOrphanPhotos() {
+        if (_orphanPhotoState.value.isBusy) return
+        viewModelScope.launch {
+            val isZh = LocaleHelper.isChinese(app)
+            _orphanPhotoState.value = OrphanPhotoState(isBusy = true)
+            val scan = withContext(Dispatchers.IO) {
+                val thumbDir = File(app.filesDir, "meal_thumbnails")
+                val mealRefs = mealRepo.getAll().mapNotNull { it.localImagePath }
+                val taskRefs = aiAnalysisManager.tasks.value.mapNotNull { it.result?.thumbnailPath }
+                OrphanPhotoCleaner.scanOrphanFiles(thumbDir, (mealRefs + taskRefs).toSet())
+            }
+            if (scan.files.isEmpty()) {
+                _orphanPhotoState.value = OrphanPhotoState(
+                    message = LocaleHelper.tr(isZh, "当前无未引用照片", "No unreferenced photos found")
+                )
+            } else {
+                _orphanPhotoState.value = OrphanPhotoState(
+                    scannedFiles = scan.files,
+                    scannedBytes = scan.totalBytes,
+                    showConfirmDialog = true
+                )
+            }
+        }
+    }
+
+    fun dismissOrphanConfirm() {
+        _orphanPhotoState.value = OrphanPhotoState()
+    }
+
+    fun cleanOrphanPhotos() {
+        val current = _orphanPhotoState.value
+        if (current.isBusy || current.scannedFiles.isEmpty()) return
+        viewModelScope.launch {
+            val isZh = LocaleHelper.isChinese(app)
+            _orphanPhotoState.value = current.copy(isBusy = true, showConfirmDialog = false)
+            val (deleted, freed) = withContext(Dispatchers.IO) {
+                val thumbDir = File(app.filesDir, "meal_thumbnails")
+                val mealRefs = mealRepo.getAll().mapNotNull { it.localImagePath }
+                val taskRefs = aiAnalysisManager.tasks.value.mapNotNull { it.result?.thumbnailPath }
+                val fresh = OrphanPhotoCleaner.scanOrphanFiles(thumbDir, (mealRefs + taskRefs).toSet())
+                OrphanPhotoCleaner.deleteOrphanFiles(thumbDir, fresh.files)
+            }
+            _orphanPhotoState.value = OrphanPhotoState(
+                message = LocaleHelper.tr(
+                    isZh,
+                    "已清理 $deleted 张未引用照片，释放 ${OrphanPhotoCleaner.formatBytes(freed)}",
+                    "Removed $deleted photo(s), freed ${OrphanPhotoCleaner.formatBytes(freed)}"
+                )
+            )
+        }
+    }
 
     fun exportData(uri: Uri) {
         viewModelScope.launch {
