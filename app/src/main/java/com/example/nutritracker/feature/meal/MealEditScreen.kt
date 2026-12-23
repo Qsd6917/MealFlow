@@ -19,7 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.nutritracker.data.entity.IntakeType
+import com.example.nutritracker.data.entity.Meal
 import com.example.nutritracker.ui.components.AppDatePickerDialog
+import androidx.compose.ui.platform.LocalContext
 import com.example.nutritracker.ui.components.mealTypeLabel
 import com.example.nutritracker.ui.theme.Dimens
 import com.example.nutritracker.util.LocalIsChinese
@@ -36,6 +38,9 @@ fun MealEditScreen(
 ) {
     val state = vm.state
     val useKj by vm.useKj.collectAsStateWithLifecycle()
+    val foodLibrary by vm.foodLibrary.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { FoodReferenceDb.load(context) }
     val snackbarHostState = remember { SnackbarHostState() }
     var showMicros by remember { mutableStateOf(false) }
 
@@ -101,8 +106,8 @@ fun MealEditScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Shared template edit strategy
-            if (vm.sharedIntakeCount > 1 && !vm.isTemplateOnlyEdit) {
+            // Food library update protection (default: only edit this entry)
+            if (vm.isEditing && !vm.isTemplateOnlyEdit) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                     shape = MaterialTheme.shapes.medium
@@ -116,24 +121,28 @@ fun MealEditScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = tr(
-                                    "此食物被引用了 ${vm.sharedIntakeCount} 次",
-                                    "Referenced in ${vm.sharedIntakeCount} entries"
-                                ),
+                                text = tr("同步更新到食物库", "Sync changes to Food Library"),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSecondaryContainer
                             )
                             Text(
-                                text = if (vm.cloneAsNewMeal) {
-                                    tr(
-                                        "开启：若修改营养将另存为新食物，不影响历史记录",
-                                        "On: Save edits as a new food without changing history"
-                                    )
+                                text = if (vm.syncToLibrary) {
+                                    if (vm.sharedIntakeCount > 1) {
+                                        tr(
+                                            "开启：修改营养定义会同步更新食物库及全部 ${vm.sharedIntakeCount} 条引用记录",
+                                            "On: Updates library template and all ${vm.sharedIntakeCount} linked entries"
+                                        )
+                                    } else {
+                                        tr(
+                                            "开启：修改营养定义会同步更新食物库模板",
+                                            "On: Updates the food library template"
+                                        )
+                                    }
                                 } else {
                                     tr(
-                                        "关闭：修改营养将同步更新所有历史记录与食物库",
-                                        "Off: Edits will update all past entries & library"
+                                        "默认关闭：仅修改本次记录，不影响食物库和其他历史记录",
+                                        "Off (default): Only updates this entry without touching the library"
                                     )
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -141,8 +150,8 @@ fun MealEditScreen(
                             )
                         }
                         Switch(
-                            checked = vm.cloneAsNewMeal,
-                            onCheckedChange = { vm.cloneAsNewMeal = it }
+                            checked = vm.syncToLibrary,
+                            onCheckedChange = { vm.syncToLibrary = it }
                         )
                     }
                 }
@@ -205,6 +214,7 @@ fun MealEditScreen(
                 vm.foodItems.forEach { item ->
                     SubItemCard(
                         item = item,
+                        foodLibrary = foodLibrary,
                         onUpdate = { vm.updateFoodItem(item.id) { _ -> it } },
                         onRemove = { vm.removeFoodItem(item.id) },
                         enabled = !vm.isSaving
@@ -236,13 +246,15 @@ fun MealEditScreen(
                 OutlinedTextField(
                     value = state.amountStr,
                     onValueChange = { vm.updateAmount(it) },
-                    enabled = fieldsEnabled,
+                    enabled = fieldsEnabled || (!vm.isSaving && vm.independentAmount),
                     label = {
                         Text(
-                            if (!fieldsEnabled) {
+                            if (vm.percentageServing) {
+                                tr("食用比例 (%)", "Portion eaten (%)")
+                            } else if (vm.foodItems.isNotEmpty() && !vm.independentAmount) {
                                 tr("食用份量 (g) - 由子项自动汇总", "Serving (g) — auto-summed")
                             } else {
-                                tr("食用份量 (g)", "Serving weight (g)")
+                                tr("食用份量 (${vm.amountUnit})", "Serving size (${vm.amountUnit})")
                             }
                         )
                     },
@@ -252,19 +264,66 @@ fun MealEditScreen(
                 )
             }
 
-            Text(
-                text = tr("每 100g 营养成分", "Nutrition per 100g"),
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (vm.inputPerServing && vm.foodItems.isEmpty()) {
+                        tr("按当前份量营养成分", "Nutrition for this serving")
+                    } else {
+                        tr("每 100g 营养成分", "Nutrition per 100g")
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                if (vm.foodItems.isEmpty() && !vm.isTemplateOnlyEdit) {
+                    FilterChip(
+                        selected = vm.inputPerServing,
+                        onClick = { vm.toggleInputBasis() },
+                        enabled = !vm.isSaving,
+                        label = {
+                            Text(if (vm.inputPerServing) tr("切回每100g", "Switch /100g") else tr("按当前份量", "Per serving"))
+                        }
+                    )
+                }
+            }
 
-            NutrientField(tr("卡路里 (kcal / 100g)", "Calories (kcal / 100g)"), state.energyStr, enabled = fieldsEnabled) { vm.updateEnergy(it) }
-            NutrientField(tr("碳水化合物 (g / 100g)", "Carbs (g / 100g)"), state.carbsStr, enabled = fieldsEnabled) { vm.updateCarbs(it) }
-            NutrientField(tr("脂肪 (g / 100g)", "Fat (g / 100g)"), state.fatStr, enabled = fieldsEnabled) { vm.updateFat(it) }
-            NutrientField(tr("蛋白质 (g / 100g)", "Protein (g / 100g)"), state.proteinStr, enabled = fieldsEnabled) { vm.updateProtein(it) }
+            val unitLabel = if (vm.energyIsKj) "kJ" else "kcal"
+            val basisLabel = if (vm.inputPerServing && vm.foodItems.isEmpty()) {
+                tr("整份", "serving")
+            } else {
+                if (vm.percentageServing) tr("整份", "whole dish") else "100${vm.amountUnit}"
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = state.energyStr,
+                    onValueChange = { vm.updateEnergy(it) },
+                    enabled = fieldsEnabled,
+                    label = { Text(tr("热量 ($unitLabel / $basisLabel)", "Energy ($unitLabel / $basisLabel)")) },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+                FilterChip(
+                    selected = vm.energyIsKj,
+                    onClick = { vm.toggleEnergyUnit() },
+                    enabled = !vm.isSaving,
+                    label = { Text(if (vm.energyIsKj) tr("改填千卡", "kcal") else tr("改填千焦", "kJ")) }
+                )
+            }
+            NutrientField(tr("碳水化合物 (g / $basisLabel)", "Carbs (g / $basisLabel)"), state.carbsStr, enabled = fieldsEnabled) { vm.updateCarbs(it) }
+            NutrientField(tr("脂肪 (g / $basisLabel)", "Fat (g / $basisLabel)"), state.fatStr, enabled = fieldsEnabled) { vm.updateFat(it) }
+            NutrientField(tr("蛋白质 (g / $basisLabel)", "Protein (g / $basisLabel)"), state.proteinStr, enabled = fieldsEnabled) { vm.updateProtein(it) }
 
-            // Portion unit
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // A saved recipe uses its original basis for every linked intake.
+            if (vm.recipeBasis == null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = state.portionLabel,
                     onValueChange = { vm.updatePortionLabel(it) },
@@ -284,7 +343,8 @@ fun MealEditScreen(
                 )
             }
 
-            // Expandable micronutrients
+            // Micronutrient inputs always use the stored basis, even in serving mode.
+            val microBasis = if (vm.percentageServing) tr("整份", "whole dish") else "100${vm.amountUnit}"
             TextButton(
                 onClick = { showMicros = !showMicros },
                 contentPadding = PaddingValues(0.dp)
@@ -295,24 +355,23 @@ fun MealEditScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(4.dp))
-                Text(tr("微量营养素与健康指标 (每100g，可选)", "Micronutrients (per 100g, optional)"))
+                Text(tr("微量营养素与健康指标（$microBasis，可选）", "Micronutrients ($microBasis, optional)"))
             }
 
             if (showMicros) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    NutrientField(tr("膳食纤维 (g / 100g)", "Dietary Fiber (g / 100g)"), state.fiberStr, enabled = !vm.isSaving) { vm.updateFiber(it) }
-                    NutrientField(tr("糖 (g / 100g)", "Sugars (g / 100g)"), state.sugarsStr, enabled = !vm.isSaving) { vm.updateSugars(it) }
-                    NutrientField(tr("饱和脂肪 (g / 100g)", "Saturated Fat (g / 100g)"), state.satFatStr, enabled = !vm.isSaving) { vm.updateSatFat(it) }
-                    NutrientField(tr("钠 (mg / 100g)", "Sodium (mg / 100g)"), state.sodiumStr, enabled = !vm.isSaving) { vm.updateSodium(it) }
-                    NutrientField(tr("胆固醇 (mg / 100g)", "Cholesterol (mg / 100g)"), state.cholesterolStr, enabled = !vm.isSaving) { vm.updateCholesterol(it) }
+                    NutrientField(tr("膳食纤维 (g / $microBasis)", "Dietary Fiber (g / $microBasis)"), state.fiberStr, enabled = !vm.isSaving) { vm.updateFiber(it) }
+                    NutrientField(tr("糖 (g / $microBasis)", "Sugars (g / $microBasis)"), state.sugarsStr, enabled = !vm.isSaving) { vm.updateSugars(it) }
+                    NutrientField(tr("饱和脂肪 (g / $microBasis)", "Saturated Fat (g / $microBasis)"), state.satFatStr, enabled = !vm.isSaving) { vm.updateSatFat(it) }
+                    NutrientField(tr("钠 (mg / $microBasis)", "Sodium (mg / $microBasis)"), state.sodiumStr, enabled = !vm.isSaving) { vm.updateSodium(it) }
+                    NutrientField(tr("胆固醇 (mg / $microBasis)", "Cholesterol (mg / $microBasis)"), state.cholesterolStr, enabled = !vm.isSaving) { vm.updateCholesterol(it) }
                 }
             }
 
             HorizontalDivider()
 
-            val amount = if (vm.isTemplateOnlyEdit) 100.0 else (state.amountStr.toDoubleOrNull() ?: 100.0)
-            val factor = amount / 100.0
-            val energyKcal = (state.energyStr.toDoubleOrNull() ?: 0.0) * factor
+            val energyKcal = vm.displayTotalKcal()
+            val (totalCarbs, totalFat, totalProtein) = vm.displayTotalMacros()
 
             ElevatedCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -323,7 +382,7 @@ fun MealEditScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = if (vm.isTemplateOnlyEdit) tr("每100g 能量概览", "Energy per 100g") else tr("本次摄入合计", "Entry Total"),
+                        text = if (vm.isTemplateOnlyEdit) tr("能量概览（$basisLabel）", "Energy per $basisLabel") else tr("本次摄入合计", "Entry Total"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -336,12 +395,12 @@ fun MealEditScreen(
                     )
                     Text(
                         text = tr(
-                            "碳水 ${UnitCalc.formatDecimal((state.carbsStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g · " +
-                                "脂肪 ${UnitCalc.formatDecimal((state.fatStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g · " +
-                                "蛋白质 ${UnitCalc.formatDecimal((state.proteinStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g",
-                            "Carbs ${UnitCalc.formatDecimal((state.carbsStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g · " +
-                                "Fat ${UnitCalc.formatDecimal((state.fatStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g · " +
-                                "Protein ${UnitCalc.formatDecimal((state.proteinStr.toDoubleOrNull() ?: 0.0) * factor, 1)}g"
+                            "碳水 ${UnitCalc.formatDecimal(totalCarbs, 1)}g · " +
+                                "脂肪 ${UnitCalc.formatDecimal(totalFat, 1)}g · " +
+                                "蛋白质 ${UnitCalc.formatDecimal(totalProtein, 1)}g",
+                            "Carbs ${UnitCalc.formatDecimal(totalCarbs, 1)}g · " +
+                                "Fat ${UnitCalc.formatDecimal(totalFat, 1)}g · " +
+                                "Protein ${UnitCalc.formatDecimal(totalProtein, 1)}g"
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
@@ -416,10 +475,16 @@ private fun NutrientField(
 @Composable
 private fun SubItemCard(
     item: EditableFoodItem,
+    foodLibrary: List<Meal>,
     onUpdate: (EditableFoodItem) -> Unit,
     onRemove: () -> Unit,
     enabled: Boolean
 ) {
+    val matched = remember(item.name, foodLibrary) {
+        val q = item.name.trim()
+        if (q.isEmpty()) null to null else IngredientParser.resolveFood(q, foodLibrary)
+    }
+
     ElevatedCard(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
@@ -445,11 +510,28 @@ private fun SubItemCard(
                     Icon(Icons.Filled.Delete, contentDescription = tr("删除", "Remove"), tint = MaterialTheme.colorScheme.error)
                 }
             }
+            val matchedMeal = matched.first
+            val matchedSource = matched.second
+            if (matchedMeal != null && matchedSource != null && kotlin.math.abs(item.kcalPer100 - matchedMeal.energyKcal100) > 0.5) {
+                AssistChip(
+                    onClick = { onUpdate(item.withMealReference(matchedMeal)) },
+                    enabled = enabled,
+                    label = {
+                        Text(
+                            tr(
+                                "引用「${matchedMeal.name}」$matchedSource · ${UnitCalc.formatDecimal(matchedMeal.energyKcal100, 1)} kcal/100g",
+                                "Use ${matchedMeal.name} ($matchedSource) · ${UnitCalc.formatDecimal(matchedMeal.energyKcal100, 1)} kcal/100g"
+                            ),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = item.weightG,
-                    onValueChange = { onUpdate(item.copy(weightG = it)) },
-                    label = { Text(tr("重量(g)", "Weight(g)")) },
+                    onValueChange = { onUpdate(item.scaleToWeight(it)) },
+                    label = { Text(tr("重量(g) · 自动换算", "Weight(g) · auto")) },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
                     singleLine = true,
@@ -457,7 +539,7 @@ private fun SubItemCard(
                 )
                 OutlinedTextField(
                     value = item.calories,
-                    onValueChange = { onUpdate(item.copy(calories = it)) },
+                    onValueChange = { onUpdate(item.withUpdatedCalories(it)) },
                     label = { Text("kcal") },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
@@ -468,7 +550,7 @@ private fun SubItemCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = item.carbs,
-                    onValueChange = { onUpdate(item.copy(carbs = it)) },
+                    onValueChange = { onUpdate(item.withUpdatedCarbs(it)) },
                     label = { Text(tr("碳水", "Carbs")) },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
@@ -477,7 +559,7 @@ private fun SubItemCard(
                 )
                 OutlinedTextField(
                     value = item.protein,
-                    onValueChange = { onUpdate(item.copy(protein = it)) },
+                    onValueChange = { onUpdate(item.withUpdatedProtein(it)) },
                     label = { Text(tr("蛋白", "Protein")) },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),
@@ -486,7 +568,7 @@ private fun SubItemCard(
                 )
                 OutlinedTextField(
                     value = item.fat,
-                    onValueChange = { onUpdate(item.copy(fat = it)) },
+                    onValueChange = { onUpdate(item.withUpdatedFat(it)) },
                     label = { Text(tr("脂肪", "Fat")) },
                     enabled = enabled,
                     modifier = Modifier.weight(1f),

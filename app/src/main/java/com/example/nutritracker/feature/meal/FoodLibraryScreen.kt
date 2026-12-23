@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -97,13 +98,27 @@ fun FoodLibraryScreen(
         }
     }
 
+    val handleBack: () -> Unit = {
+        when {
+            query.isNotEmpty() -> vm.setQuery("")
+            selectedTab == 2 && selectedRefCategory != null -> selectedRefCategory = null
+            else -> onBack()
+        }
+    }
+
+    androidx.activity.compose.BackHandler(
+        enabled = query.isNotEmpty() || (selectedTab == 2 && selectedRefCategory != null)
+    ) {
+        handleBack()
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(tr("食物库与自制食谱", "Food Library & Recipes"), fontWeight = FontWeight.Bold) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = handleBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "Back"))
                     }
                 },
@@ -144,11 +159,13 @@ fun FoodLibraryScreen(
                 onValueChange = { vm.setQuery(it) },
                 placeholder = {
                     Text(
-                        when (selectedTab) {
+                        text = when (selectedTab) {
                             0 -> tr("搜索个人食物...", "Search saved foods...")
                             1 -> tr("搜索食谱...", "Search recipes...")
-                            else -> tr("搜索参考库（支持别名/拼音如 jxr）...", "Search reference DB...")
-                        }
+                            else -> tr("搜索参考库（别名/拼音）", "Search reference DB...")
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 },
                 leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -191,7 +208,7 @@ fun FoodLibraryScreen(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = Dimens.ContentPadding, vertical = 8.dp),
+                        contentPadding = PaddingValues(start = Dimens.ContentPadding, end = Dimens.ContentPadding, top = 8.dp, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(meals, key = { it.id }) { meal ->
@@ -265,7 +282,7 @@ fun FoodLibraryScreen(
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(horizontal = Dimens.ContentPadding, vertical = 8.dp),
+                        contentPadding = PaddingValues(start = Dimens.ContentPadding, end = Dimens.ContentPadding, top = 8.dp, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(refItems, key = { "ref_${it.name}" }) { refMeal ->
@@ -722,7 +739,13 @@ private fun RecipeEditorDialog(
                     OutlinedTextField(
                         value = pickMealQuery,
                         onValueChange = { pickMealQuery = it },
-                        placeholder = { Text(tr("筛选食材...", "Filter ingredients...")) },
+                        placeholder = {
+                            Text(
+                                text = tr("筛选食材...", "Filter ingredients..."),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -790,7 +813,7 @@ private fun PersonalPortionsDialog(
                         value = foodName,
                         onValueChange = { foodName = it },
                         label = { Text(tr("食物", "Food")) },
-                        placeholder = { Text("米饭") },
+                        placeholder = { Text("米饭", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         modifier = Modifier.weight(1.3f)
                     )
@@ -798,7 +821,7 @@ private fun PersonalPortionsDialog(
                         value = unit,
                         onValueChange = { unit = it },
                         label = { Text(tr("单位", "Unit")) },
-                        placeholder = { Text("碗") },
+                        placeholder = { Text("碗", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         modifier = Modifier.weight(0.8f)
                     )
@@ -806,7 +829,7 @@ private fun PersonalPortionsDialog(
                         value = amountStr,
                         onValueChange = { amountStr = it },
                         label = { Text("g/ml") },
-                        placeholder = { Text("165") },
+                        placeholder = { Text("165", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)

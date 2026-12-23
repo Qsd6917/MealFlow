@@ -282,3 +282,46 @@ object UnitCalc {
     fun formatDecimal(value: Double, decimals: Int = 1): String =
         String.format(Locale.US, "%.${decimals}f", value)
 }
+
+// ══════════════════════════════════════════════════════════════════════════════
+// 每日饮水目标计算（基于体重 30–35 ml/kg + 性别/年龄微调，参照《中国居民膳食指南》基准）
+// 不包含当日运动波动，按 50 ml 取整。
+// ══════════════════════════════════════════════════════════════════════════════
+
+object WaterGoalCalc {
+    const val DEFAULT_FALLBACK_ML = 2000
+    const val MIN_ML = 1200
+    const val MAX_ML = 4500
+
+    fun rateMlPerKg(user: User, referenceDate: LocalDate = LocalDate.now()): Double {
+        val age = Period.between(user.birthday, referenceDate).years.coerceAtLeast(0)
+        val base = when (user.gender) {
+            Gender.MALE -> 35.0
+            Gender.FEMALE -> 30.0
+            Gender.NON_BINARY -> 32.5
+        }
+        return when {
+            age >= 65 -> (base - 2.0).coerceAtLeast(28.0)
+            age < 18 -> 35.0
+            else -> base
+        }
+    }
+
+    fun recommendedMl(user: User?, referenceDate: LocalDate = LocalDate.now()): Int {
+        if (user == null || user.weightKg <= 0.0 || !user.weightKg.isFinite()) {
+            return DEFAULT_FALLBACK_ML
+        }
+        val raw = user.weightKg * rateMlPerKg(user, referenceDate)
+        val rounded = ((raw / 50.0).roundToInt() * 50)
+        return rounded.coerceIn(MIN_ML, MAX_ML)
+    }
+
+    fun effectiveGoalMl(
+        user: User?,
+        manualGoalMl: Int,
+        autoEnabled: Boolean,
+        referenceDate: LocalDate = LocalDate.now()
+    ): Int {
+        return if (autoEnabled) recommendedMl(user, referenceDate) else manualGoalMl.coerceAtLeast(100)
+    }
+}

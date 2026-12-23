@@ -29,6 +29,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -87,6 +88,7 @@ fun AddMealScreen(
     val todayIntakes by vm.todayIntakes.collectAsStateWithLifecycle()
     val recentIntakes by vm.recentIntakes.collectAsStateWithLifecycle()
     val librarySearchResults by vm.filteredLibraryMeals.collectAsStateWithLifecycle()
+    val foodLibrary by vm.library.collectAsStateWithLifecycle(initialValue = emptyList())
     val recipes by vm.recipes.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val useKj by vm.useKj.collectAsStateWithLifecycle()
@@ -161,8 +163,17 @@ fun AddMealScreen(
     }
 
     val reviewing = showImport && vm.draft.isNotEmpty()
-    androidx.activity.compose.BackHandler(reviewing || vm.saving) {
-        if (!vm.saving) vm.review(emptyList())
+    val hasSearchQuery = !showImport && searchQuery.isNotEmpty()
+    val handleBack: () -> Unit = {
+        when {
+            vm.saving -> Unit
+            reviewing -> vm.review(emptyList())
+            hasSearchQuery -> vm.setSearchQuery("")
+            else -> onMealSaved()
+        }
+    }
+    androidx.activity.compose.BackHandler(reviewing || hasSearchQuery || vm.saving) {
+        handleBack()
     }
     Scaffold(
         modifier = Modifier.imePadding(),
@@ -184,7 +195,7 @@ fun AddMealScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(enabled = !vm.saving, onClick = { if (reviewing) vm.review(emptyList()) else onMealSaved() }) {
+                    IconButton(enabled = !vm.saving, onClick = handleBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, tr("返回", "Back"))
                     }
                 },
@@ -229,7 +240,13 @@ fun AddMealScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { vm.setSearchQuery(it) },
-                    placeholder = { Text(tr("搜索历史食物或自制食谱...", "Search saved foods or recipes...")) },
+                    placeholder = {
+                        Text(
+                            text = tr("搜索食物/食谱...", "Search foods or recipes..."),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -249,7 +266,7 @@ fun AddMealScreen(
                 if (searchQuery.isNotBlank()) {
                     LazyColumn(
                         modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(Dimens.ContentPadding),
+                        contentPadding = PaddingValues(start = Dimens.ContentPadding, end = Dimens.ContentPadding, top = Dimens.ContentPadding, bottom = 28.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         if (recipes.isNotEmpty()) {
@@ -358,7 +375,7 @@ fun AddMealScreen(
                             targetDate = targetDate,
                             useKj = useKj,
                             onSelect = { item ->
-                                vm.quickAddIntake(item.meal, item.amount, intakeType, targetDate)
+                                vm.quickAddIntake(item.meal, item.amount, intakeType, targetDate, item.unit)
                             }
                         )
                     }
@@ -481,6 +498,8 @@ fun AddMealScreen(
         AiResultReviewDialog(
             task = task,
             useKj = useKj,
+            foodLibrary = foodLibrary,
+            onSaveCustomFood = { vm.saveCustomFood(it) },
             onDismiss = { reviewingTask = null },
             onDiscard = {
                 vm.dismissAiTask(task.id)
@@ -496,10 +515,11 @@ fun AddMealScreen(
     if (showLabelParserDialog) {
         val barcodeHint = searchQuery.trim().takeIf { it.all { c -> c.isDigit() } && it.length in 8..14 }
         var foodName by remember { mutableStateOf(if (barcodeHint == null) searchQuery.trim() else "") }
+        var saving by remember { mutableStateOf(false) }
         var rawLabel by remember { mutableStateOf("") }
         val parsed = remember(rawLabel, foodName) { NutritionLabelParser.parse(rawLabel, foodName) }
         AlertDialog(
-            onDismissRequest = { showLabelParserDialog = false },
+            onDismissRequest = { if (!saving) showLabelParserDialog = false },
             title = { Text(tr("包装营养成分表解析", "Parse Nutrition Label")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -520,7 +540,7 @@ fun AddMealScreen(
                     OutlinedTextField(
                         value = rawLabel,
                         onValueChange = { rawLabel = it },
-                        label = { Text(tr("粘贴营养成分表（每100g）", "Paste label text (per 100g)")) },
+                        label = { Text(tr("粘贴营养表（默认每100g，每份请注明克数）", "Paste label (default 100g, specify serving grams)")) },
                         placeholder = { Text("能量 223千焦\n蛋白质 5.0克\n脂肪 2.5克\n碳水化合物 2.8克\n钠 25毫克") },
                         minLines = 4,
                         maxLines = 8,
@@ -529,30 +549,49 @@ fun AddMealScreen(
                     if (parsed != null) {
                         Text(
                             tr(
-                                "预览：${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · 蛋 ${parsed.proteins100}g · 脂 ${parsed.fat100}g · 碳 ${parsed.carbohydrates100}g" +
+                                "每100g：${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · 蛋 ${parsed.proteins100}g · 脂 ${parsed.fat100}g · 碳 ${parsed.carbohydrates100}g" +
                                     (parsed.sodium100?.let { " · 钠 ${it.roundToInt()}mg" } ?: ""),
-                                "Preview: ${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · P ${parsed.proteins100}g · F ${parsed.fat100}g · C ${parsed.carbohydrates100}g"
+                                "Per 100g: ${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · P ${parsed.proteins100}g · F ${parsed.fat100}g · C ${parsed.carbohydrates100}g"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
+                    } else if (rawLabel.isNotBlank()) {
+                        Text(tr("请检查营养数据和计量单位，每份需注明克数，且只保留一列。",
+                            "Check the label. Use one column and specify grams per serving."),
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
             },
             confirmButton = {
                 Button(
-                    enabled = parsed != null,
+                    enabled = parsed != null && !saving,
                     onClick = {
                         parsed?.let { meal ->
-                            vm.saveLabelFood(meal, barcodeHint)
-                            quickLogMealTarget = meal
-                            showLabelParserDialog = false
+                            if (saving) return@let
+                            saving = true
+                            vm.saveLabelFood(meal, barcodeHint) { stored, bound ->
+                                saving = false
+                                if (stored != null) {
+                                    quickLogMealTarget = stored
+                                    showLabelParserDialog = false
+                                }
+                                if (!bound) {
+                                    val isZh = LocaleHelper.isChinese(context)
+                                    Toast.makeText(
+                                        context,
+                                        if (stored == null) LocaleHelper.tr(isZh, "保存失败，请重试", "Save failed. Try again.")
+                                        else LocaleHelper.tr(isZh, "食物已保存，条码绑定失败", "Saved without barcode"),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
                         }
                     }
                 ) { Text(tr("保存并记录", "Save & Log")) }
             },
             dismissButton = {
-                TextButton(onClick = { showLabelParserDialog = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !saving, onClick = { showLabelParserDialog = false }) { Text(tr("取消", "Cancel")) }
             }
         )
     }
@@ -751,16 +790,8 @@ private fun MealIntakeCard(
     var expanded by remember { mutableStateOf(false) }
     var showFullScreenImage by remember { mutableStateOf<String?>(null) }
 
-    val foodItems = remember(meal.foodItemsJson) {
-        meal.foodItemsJson?.let { json ->
-            try {
-                val type = object : TypeToken<List<NutritionResult.FoodItem>>() {}.type
-                Gson().fromJson<List<NutritionResult.FoodItem>>(json, type)
-            } catch (_: Exception) {
-                null
-            }
-        }
-    }
+    val foodItems = remember(meal.foodItemsJson) { meal.parts() }
+    val factor = meal.ingredientScale(intake.amount, foodItems)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -814,7 +845,7 @@ private fun MealIntakeCard(
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (foodItems != null) {
+                        if (foodItems.isNotEmpty()) {
                             Icon(
                                 if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                 contentDescription = tr("展开", "Expand"),
@@ -824,7 +855,11 @@ private fun MealIntakeCard(
                         }
                     }
                     Text(
-                        text = "${intake.amount.roundToInt()}g",
+                        text = if (foodItems.isNotEmpty()) {
+                            "${foodItems.size} 种食材 · ${(factor * 100).roundToInt()}%"
+                        } else {
+                            meal.formatIntakeAmount(intake.amount, intake.unit)
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -857,7 +892,7 @@ private fun MealIntakeCard(
                 }
             }
 
-            if (expanded && foodItems != null) {
+            if (expanded && foodItems.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, modifier = Modifier.padding(horizontal = 16.dp))
                 Column(modifier = Modifier.padding(12.dp)) {
                     foodItems.forEach { sub ->
@@ -870,8 +905,10 @@ private fun MealIntakeCard(
                         ) {
                             Icon(Icons.Filled.Fastfood, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
                             Text(sub.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                            Text("${sub.weightG.roundToInt()}g", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(UnitCalc.formatEnergy(sub.calories, useKj), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                            if (sub.weightG > 0.0) {
+                                Text("${(sub.weightG * factor).roundToInt()}g", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(UnitCalc.formatEnergy(sub.calories * factor, useKj), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                 }
@@ -962,7 +999,7 @@ private fun ManualAddDialog(
                             onClick = { mode = m },
                             shape = SegmentedButtonDefaults.itemShape(index = idx, count = ManualEntryMode.entries.size)
                         ) {
-                            Text(m.displayLabel(isZh), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            Text(m.displayLabel(isZh), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1146,7 +1183,7 @@ private fun RecentIntakesRow(
                     onClick = { confirmItem = item },
                     label = {
                         Text(
-                            "${item.meal.name} · ${item.amount.roundToInt()}g · ${UnitCalc.formatEnergy(item.kcal, useKj)}",
+                            "${item.meal.name} · ${item.meal.formatIntakeAmount(item.amount, item.unit)} · ${UnitCalc.formatEnergy(item.kcal, useKj)}",
                             maxLines = 1,
                             style = MaterialTheme.typography.labelLarge
                         )
@@ -1167,8 +1204,8 @@ private fun RecentIntakesRow(
             text = {
                 Text(
                     tr(
-                        "将 \"${item.meal.name}\"\n${item.amount.roundToInt()}g · ${UnitCalc.formatEnergy(item.kcal, useKj)}\n添加到 $dateStr 的饮食？",
-                        "Add \"${item.meal.name}\"\n${item.amount.roundToInt()}g · ${UnitCalc.formatEnergy(item.kcal, useKj)}\nto $dateStr?"
+                        "将 \"${item.meal.name}\"\n${item.meal.formatIntakeAmount(item.amount, item.unit)} · ${UnitCalc.formatEnergy(item.kcal, useKj)}\n添加到 $dateStr 的饮食？",
+                        "Add \"${item.meal.name}\"\n${item.meal.formatIntakeAmount(item.amount, item.unit)} · ${UnitCalc.formatEnergy(item.kcal, useKj)}\nto $dateStr?"
                     )
                 )
             },
@@ -1270,7 +1307,7 @@ fun PortionLogDialog(
     onDismiss: () -> Unit,
     onConfirm: (Double) -> Unit
 ) {
-    val isVirtualWholePortion = meal.foodItemsJson != null && meal.portionLabel == "整份" && meal.portionGrams == 100.0
+    val isVirtualWholePortion = meal.isVirtualWholePortion()
     var gramsStr by remember { mutableStateOf((meal.portionGrams ?: 100.0).roundToInt().toString()) }
     val grams = gramsStr.toDoubleOrNull() ?: 0.0
     AlertDialog(

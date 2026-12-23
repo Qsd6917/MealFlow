@@ -1,10 +1,22 @@
 package com.example.nutritracker.feature.analytics
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.nutritracker.feature.camera.NutritionResult
+import com.google.gson.Gson
+import com.google.gson.reflect.TypeToken
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
@@ -39,10 +51,13 @@ import kotlin.math.roundToInt
 fun AnalyticsScreen(
     onNavigateToWeightHistory: () -> Unit,
     onNavigateToSources: () -> Unit,
+    onNavigateToEdit: (intakeId: Long, mealId: Long, intakeTypeId: Int, dateEpoch: Long) -> Unit = { _, _, _, _ -> },
+    onNavigateToDate: (dateEpoch: Long) -> Unit = {},
     vm: AnalyticsViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val reviewState by vm.reviewState.collectAsStateWithLifecycle()
+    var selectedPhotoIndex by remember { mutableStateOf<Int?>(null) }
     var previewPhotoPath by remember { mutableStateOf<String?>(null) }
     val isZh = LocalIsChinese.current
     val context = LocalContext.current
@@ -380,11 +395,11 @@ fun AnalyticsScreen(
                             )
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            items(state.mealPhotos, key = { it.intakeId }) { photo ->
+                            itemsIndexed(state.mealPhotos, key = { _, item -> item.intakeId }) { index, photo ->
                                 Column(
                                     modifier = Modifier
                                         .width(96.dp)
-                                        .clickable { previewPhotoPath = photo.imagePath },
+                                        .clickable { selectedPhotoIndex = index },
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     AsyncImage(
@@ -420,8 +435,293 @@ fun AnalyticsScreen(
         }
     }
 
+    selectedPhotoIndex?.let { initialIdx ->
+        if (state.mealPhotos.isNotEmpty()) {
+            MealPhotoDetailDialog(
+                photos = state.mealPhotos,
+                initialIndex = initialIdx.coerceIn(0, state.mealPhotos.lastIndex),
+                useKj = state.useKj,
+                onDismiss = { selectedPhotoIndex = null },
+                onZoomImage = { path -> previewPhotoPath = path },
+                onViewDate = { photo ->
+                    selectedPhotoIndex = null
+                    onNavigateToDate(photo.dateTime.toLocalDate().toEpochDay())
+                },
+                onEdit = { photo ->
+                    selectedPhotoIndex = null
+                    onNavigateToEdit(
+                        photo.intakeId,
+                        photo.mealId,
+                        photo.intakeType.ordinal,
+                        photo.dateTime.toLocalDate().toEpochDay()
+                    )
+                }
+            )
+        }
+    }
+
     previewPhotoPath?.let { path ->
         FullScreenImageDialog(imagePath = path, onDismiss = { previewPhotoPath = null })
+    }
+}
+
+@Composable
+private fun MealPhotoDetailDialog(
+    photos: List<MealPhotoItem>,
+    initialIndex: Int,
+    useKj: Boolean,
+    onDismiss: () -> Unit,
+    onZoomImage: (String) -> Unit,
+    onViewDate: (MealPhotoItem) -> Unit,
+    onEdit: (MealPhotoItem) -> Unit
+) {
+    val context = LocalContext.current
+    val pagerState = rememberPagerState(initialPage = initialIndex, pageCount = { photos.size })
+    val currentPhoto = photos.getOrNull(pagerState.currentPage) ?: return
+    val gson = remember { Gson() }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .heightIn(max = 680.dp),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr(
+                            "餐食详情 · ${pagerState.currentPage + 1}/${photos.size}",
+                            "Meal Detail · ${pagerState.currentPage + 1}/${photos.size}"
+                        ),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Filled.Close, contentDescription = tr("关闭", "Close"))
+                    }
+                }
+
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                ) { page ->
+                    val photo = photos[page]
+                    val parsedItems = remember(photo.intakeId, photo.foodItemsJson) {
+                        photo.foodItemsJson?.let { json ->
+                            runCatching {
+                                val t = object : TypeToken<List<NutritionResult.FoodItem>>() {}.type
+                                gson.fromJson<List<NutritionResult.FoodItem>>(json, t)
+                            }.getOrNull().orEmpty()
+                        }.orEmpty()
+                    }
+                    val itemScale = photo.itemScale
+
+                    val carbKcal = (photo.carbsG * 4.0).coerceAtLeast(0.0)
+                    val fatKcal = (photo.fatG * 9.0).coerceAtLeast(0.0)
+                    val proteinKcal = (photo.proteinG * 4.0).coerceAtLeast(0.0)
+                    val macroKcalTotal = (carbKcal + fatKcal + proteinKcal).takeIf { it > 0.0 } ?: 1.0
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(210.dp)
+                                .clip(MaterialTheme.shapes.large)
+                                .clickable { onZoomImage(photo.imagePath) }
+                        ) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(context)
+                                    .data(File(photo.imagePath))
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = photo.mealName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.scrim.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = tr("点击放大", "Tap to zoom"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = photo.mealName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${mealTypeLabel(photo.intakeType)} · " +
+                                    "${photo.dateTime.monthValue}月${photo.dateTime.dayOfMonth}日 " +
+                                    String.format("%02d:%02d", photo.dateTime.hour, photo.dateTime.minute) +
+                                    " · ${photo.amountLabel}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            shape = MaterialTheme.shapes.large
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = UnitCalc.formatEnergy(photo.kcal, useKj),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                // Macro energy share bar
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                ) {
+                                    val cFrac = (carbKcal / macroKcalTotal).toFloat().coerceAtLeast(0.01f)
+                                    val fFrac = (fatKcal / macroKcalTotal).toFloat().coerceAtLeast(0.01f)
+                                    val pFrac = (proteinKcal / macroKcalTotal).toFloat().coerceAtLeast(0.01f)
+                                    Box(Modifier.weight(cFrac).fillMaxHeight().background(MaterialTheme.colorScheme.tertiary))
+                                    Box(Modifier.weight(fFrac).fillMaxHeight().background(MaterialTheme.colorScheme.secondary))
+                                    Box(Modifier.weight(pFrac).fillMaxHeight().background(MaterialTheme.colorScheme.primary))
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        tr(
+                                            "碳水 ${UnitCalc.formatDecimal(photo.carbsG, 1)}g (${(carbKcal * 100 / macroKcalTotal).roundToInt()}%)",
+                                            "Carbs ${UnitCalc.formatDecimal(photo.carbsG, 1)}g"
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        tr(
+                                            "脂肪 ${UnitCalc.formatDecimal(photo.fatG, 1)}g (${(fatKcal * 100 / macroKcalTotal).roundToInt()}%)",
+                                            "Fat ${UnitCalc.formatDecimal(photo.fatG, 1)}g"
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        tr(
+                                            "蛋白 ${UnitCalc.formatDecimal(photo.proteinG, 1)}g (${(proteinKcal * 100 / macroKcalTotal).roundToInt()}%)",
+                                            "Protein ${UnitCalc.formatDecimal(photo.proteinG, 1)}g"
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                }
+                            }
+                        }
+
+                        if (parsedItems.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = tr("食材明细 (${parsedItems.size} 项)", "Ingredients (${parsedItems.size})"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                parsedItems.forEach { item ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = if (item.weightG > 0.0) {
+                                                "${item.name} · ${(item.weightG * itemScale).roundToInt()}g"
+                                            } else {
+                                                item.name
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (item.weightG > 0.0) {
+                                            Text(
+                                                text = UnitCalc.formatEnergy(item.calories * itemScale, useKj),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (photos.size > 1) {
+                    Text(
+                        text = tr("左右滑动切换上一张 / 下一张", "Swipe left/right to browse photos"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onViewDate(currentPhoto) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(tr("查看当天", "View Day"))
+                    }
+                    Button(
+                        onClick = { onEdit(currentPhoto) },
+                        modifier = Modifier.weight(1.2f)
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("编辑记录", "Edit Entry"))
+                    }
+                }
+            }
+        }
     }
 }
 

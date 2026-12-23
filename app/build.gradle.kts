@@ -9,6 +9,11 @@ plugins {
     alias(libs.plugins.hilt.android)
 }
 
+// Allow a fresh set of intermediates when the normal build directory is locked.
+if (providers.environmentVariable("MEALFLOW_ISOLATED_BUILD").orNull == "1") {
+    layout.buildDirectory.set(layout.projectDirectory.dir("build/isolated"))
+}
+
 android {
     namespace = "com.example.nutritracker"
     compileSdk = 35

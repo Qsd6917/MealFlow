@@ -65,7 +65,10 @@ class DomainAndMigrationTest {
                 if (idx >= 0) meals[idx] = meals[idx].copy(isArchived = archived)
             }
             override suspend fun delete(meal: Meal) { meals.remove(meal) }
-            override suspend fun deleteById(id: Long) { meals.removeAll { it.id == id } }
+            override suspend fun deleteIfUnused(id: Long): Int {
+                if (intakes.any { it.mealId == id }) return 0
+                return if (meals.removeAll { it.id == id }) 1 else 0
+            }
         }
 
         val fakeIntakeDao = object : IntakeDao {

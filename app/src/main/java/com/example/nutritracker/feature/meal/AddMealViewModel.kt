@@ -51,7 +51,7 @@ class AddMealViewModel @Inject constructor(
     private val aiAnalysisManager: AiAnalysisManager
 ) : ViewModel() {
 
-    data class RecentIntake(val meal: Meal, val amount: Double, val kcal: Double)
+    data class RecentIntake(val meal: Meal, val amount: Double, val kcal: Double, val unit: String = "g")
 
     private val initialTypeId: Int = savedStateHandle["intakeTypeId"] ?: 0
     private val initialDateEpoch: Long = savedStateHandle["date"] ?: LocalDate.now().toEpochDay()
@@ -87,7 +87,8 @@ class AddMealViewModel @Inject constructor(
                 RecentIntake(
                     meal = it.meal,
                     amount = it.intake.amount,
-                    kcal = it.meal.energyKcal100 * it.intake.amount / 100.0
+                    kcal = it.meal.energyKcal100 * it.intake.amount / 100.0,
+                    unit = it.intake.unit
                 )
             }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -165,8 +166,7 @@ class AddMealViewModel @Inject constructor(
         offSearchJob = viewModelScope.launch {
             try {
                 if (digitsOnly) {
-                    PersonalBarcodes.load(appContext)
-                    val cached = PersonalBarcodes.lookup(q)
+                    val cached = PersonalBarcodes.find(appContext, q)
                     if (cached != null) {
                         _offResults.value = listOf(cached)
                         return@launch
@@ -204,12 +204,25 @@ class AddMealViewModel @Inject constructor(
         }
     }
 
-    fun saveLabelFood(meal: Meal, barcode: String? = null) {
+    fun saveLabelFood(meal: Meal, barcode: String?, onResult: (Meal?, Boolean) -> Unit) {
         viewModelScope.launch {
-            mealRepo.upsert(meal.copy(id = 0L))
-            if (!barcode.isNullOrBlank()) {
-                PersonalBarcodes.save(appContext, barcode, meal)
+            val stored = try {
+                mealRepo.ensureStored(meal)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                onResult(null, false)
+                return@launch
             }
+            val bound = try {
+                if (!barcode.isNullOrBlank()) PersonalBarcodes.save(appContext, barcode, stored)
+                true
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            onResult(stored, bound)
         }
     }
 
@@ -238,6 +251,8 @@ class AddMealViewModel @Inject constructor(
     fun retryAiTask(taskId: Int) = aiAnalysisManager.retryTask(taskId)
     fun dismissAiTask(taskId: Int) = aiAnalysisManager.dismissTask(taskId)
 
+    suspend fun saveCustomFood(meal: Meal): Result<Meal> = aiAnalysisManager.saveCustomFood(meal)
+
     fun confirmAiTask(
         taskId: Int,
         mealName: String,
@@ -260,17 +275,23 @@ class AddMealViewModel @Inject constructor(
         )
     }
 
-    fun quickAddIntake(meal: Meal, amount: Double, intakeType: IntakeType, date: LocalDate) {
+    fun quickAddIntake(
+        meal: Meal,
+        amount: Double,
+        intakeType: IntakeType,
+        date: LocalDate,
+        unit: String = "g"
+    ) {
         if (amount <= 0.0) return
         viewModelScope.launch {
             val dateTime = resolveDateTime(date)
-            val storedId = if (meal.id == 0L) mealRepo.upsert(meal) else meal.id
+            val storedId = mealRepo.ensureStored(meal).id
             intakeRepo.upsert(
                 Intake(
                     mealId = storedId,
                     intakeType = intakeType,
                     amount = amount,
-                    unit = "g",
+                    unit = unit,
                     dateTime = dateTime
                 )
             )
@@ -349,7 +370,28 @@ class AddMealViewModel @Inject constructor(
     }
 
     val library = mealRepo.getLibraryFlow()
-    val pastDishes = mealRepo.getAllFlow().map { meals -> meals.filter { !it.isArchived && it.source==MealSource.RECIPE && it.foodItemsJson!=null && it.portionLabel in listOf("整份","成品") }.sortedByDescending { it.id }.distinctBy { it.name } }
+    private val recentMonthIntakes = combine(
+        _date,
+        settingsRepo.dayBoundaryMinutes
+    ) { date, offset ->
+        date to offset
+    }.flatMapLatest { (date, offset) ->
+        intakeRepo.getWithMealByLogicalDayRangeFlow(
+            startDate = date.minusDays(30),
+            endDateInclusive = date,
+            offsetMinutes = offset
+        )
+    }
+
+    val pastDishes: Flow<List<Meal>> = combine(
+        mealRepo.getAllFlow(),
+        recentMonthIntakes,
+        _intakeType,
+        _date
+    ) { meals, intakes, currentType, today ->
+        rankRecentDishes(meals, intakes, currentType, today)
+    }
+
     var draft by androidx.compose.runtime.mutableStateOf<List<IngredientDraft>>(emptyList())
         private set
     var importText by androidx.compose.runtime.mutableStateOf("")
@@ -397,10 +439,34 @@ class AddMealViewModel @Inject constructor(
                     val name=it.name.substringAfter('|').trim()
                     val aiDish = it.dish?.trim().orEmpty().ifBlank { it.name.substringBefore('|', "").trim() }
                     val resolvedDish = dish.ifBlank { aiDish }
-                    IngredientDraft(name,IngredientParser.fmt(it.weightG),IngredientParser.fmt(it.calories),
-                        whole=true,note="AI 估算",food=Meal(name=name,proteins100=100*it.protein/it.weightG,
-                        fat100=100*it.fat/it.weightG,carbohydrates100=100*it.carbs/it.weightG),
-                        dish=resolvedDish)
+                    val factor = 100.0 / it.weightG
+                    val kcal100 = it.calories * factor
+                    val usePer100 = kcal100.isFinite() && kcal100 in 0.0..1000.0
+                    val energyStr = if (usePer100) {
+                        IngredientParser.fmt(kotlin.math.round(kcal100 * 10.0) / 10.0)
+                    } else {
+                        IngredientParser.fmt(it.calories)
+                    }
+                    IngredientDraft(
+                        name = name,
+                        grams = IngredientParser.fmt(it.weightG),
+                        energy = energyStr,
+                        whole = !usePer100,
+                        note = "AI 估算",
+                        food = Meal(
+                            name = name,
+                            energyKcal100 = if (kcal100.isFinite()) kcal100 else 0.0,
+                            proteins100 = it.protein * factor,
+                            fat100 = it.fat * factor,
+                            carbohydrates100 = it.carbs * factor,
+                            fiber100 = it.fiberG?.times(factor),
+                            sugars100 = it.sugarsG?.times(factor),
+                            saturatedFat100 = it.saturatedFatG?.times(factor),
+                            sodium100 = it.sodiumMg?.times(factor),
+                            cholesterol100 = it.cholesterolMg?.times(factor)
+                        ),
+                        dish = resolvedDish
+                    )
                 }
                 require(rawEstimates.isNotEmpty())
                 if (Regex("吃了?一半|只吃一半|吃了一半|吃了1/2").containsMatchIn(raw)) percent="50"
@@ -452,13 +518,11 @@ class AddMealViewModel @Inject constructor(
     }
 
     fun reuse(food:Meal) {
-        val items=food.parts()
-        if(items.isEmpty()) return
-        percent="100"
-        cooked=""
-        review(items.map { IngredientDraft(it.name,IngredientParser.fmt(it.weightG),IngredientParser.fmt(it.calories),
-            whole=true,note="历史菜品",dish=food.name,food=Meal(name=it.name, proteins100=it.protein*100/it.weightG.coerceAtLeast(1.0),
-            fat100=it.fat*100/it.weightG.coerceAtLeast(1.0),carbohydrates100=it.carbs*100/it.weightG.coerceAtLeast(1.0))) })
+        val (restoredRows, restoredCooked) = draftsFromDish(food)
+        if (restoredRows.isEmpty()) return
+        percent = "100"
+        cooked = restoredCooked
+        review(restoredRows)
     }
 
     fun saveDraft(type: IntakeType, date: LocalDate, done: () -> Unit) {
@@ -491,6 +555,7 @@ class AddMealViewModel @Inject constructor(
                         intakeRepo.upsert(Intake(mealId = stored.id, intakeType = type,
                             amount = requireNotNull(row.amount), unit=if(row.volume) "ml" else "g", dateTime = stamp))
                     }
+                    trackedDayRepo.saveGoalSnapshot(date, 0.0, 0.0, 0.0, 0.0)
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -516,5 +581,114 @@ class AddMealViewModel @Inject constructor(
         val offset = settingsRepo.dayBoundaryMinutes.first()
         val logicalToday = dayBoundaryCalc.currentLogicalDay(offset)
         return if (date == logicalToday) LocalDateTime.now() else date.atTime(12, 0)
+    }
+
+    companion object {
+        fun draftsFromDish(food: Meal): Pair<List<IngredientDraft>, String> {
+            val items = food.parts()
+            if (items.isEmpty()) return emptyList<IngredientDraft>() to ""
+            val cookedText = if (food.portionLabel == "成品" && (food.portionGrams ?: 0.0) > 0.0) {
+                IngredientParser.fmt(food.portionGrams!!)
+            } else ""
+            val rows = items.map { item ->
+                if (item.weightG <= 0.0 || !item.weightG.isFinite()) {
+                    val cleanName = item.name.substringBefore("（未计").ifBlank { item.name }
+                    val hint = if (item.name.contains("（未计")) {
+                        item.name.substringAfter("（未计")
+                            .removePrefix(" · ")
+                            .removePrefix("·")
+                            .removeSuffix("）")
+                            .trim()
+                            .ifBlank { "未计入" }
+                    } else "请补克重"
+                    IngredientDraft(
+                        name = cleanName,
+                        grams = "",
+                        energy = "",
+                        whole = false,
+                        note = hint,
+                        dish = food.name
+                    )
+                } else {
+                    val factor = 100.0 / item.weightG
+                    val kcal100 = item.calories * factor
+                    val usePer100 = kcal100.isFinite() && kcal100 in 0.0..1000.0
+                    val energyStr = if (usePer100) {
+                        IngredientParser.fmt(kotlin.math.round(kcal100 * 10.0) / 10.0)
+                    } else {
+                        IngredientParser.fmt(item.calories)
+                    }
+                    IngredientDraft(
+                        name = item.name,
+                        grams = IngredientParser.fmt(item.weightG),
+                        energy = energyStr,
+                        whole = !usePer100,
+                        note = "历史菜品",
+                        dish = food.name,
+                        food = Meal(
+                            name = item.name,
+                            energyKcal100 = if (kcal100.isFinite()) kcal100 else 0.0,
+                            proteins100 = item.protein * factor,
+                            fat100 = item.fat * factor,
+                            carbohydrates100 = item.carbs * factor,
+                            fiber100 = item.fiberG?.times(factor),
+                            sugars100 = item.sugarsG?.times(factor),
+                            saturatedFat100 = item.saturatedFatG?.times(factor),
+                            sodium100 = item.sodiumMg?.times(factor),
+                            cholesterol100 = item.cholesterolMg?.times(factor)
+                        )
+                    )
+                }
+            }
+            return rows to cookedText
+        }
+
+        fun rankRecentDishes(
+            meals: List<Meal>,
+            recentIntakes: List<IntakeWithMeal>,
+            currentType: IntakeType,
+            referenceDate: LocalDate
+        ): List<Meal> {
+            val candidates = meals
+                .filter {
+                    !it.isArchived &&
+                        it.source == MealSource.RECIPE &&
+                        it.foodItemsJson != null &&
+                        it.portionLabel in listOf("整份", "成品")
+                }
+                .sortedByDescending { it.id }
+                .distinctBy { it.name }
+
+            if (candidates.isEmpty()) return emptyList()
+
+            data class Stats(
+                val count: Int,
+                val sameTypeCount: Int,
+                val lastDateTime: LocalDateTime
+            )
+
+            val statsByName = recentIntakes
+                .groupBy { it.meal.name }
+                .mapValues { (_, list) ->
+                    Stats(
+                        count = list.size,
+                        sameTypeCount = list.count { it.intake.intakeType == currentType },
+                        lastDateTime = list.maxOf { it.intake.dateTime }
+                    )
+                }
+
+            return candidates.sortedWith(
+                compareByDescending<Meal> { meal ->
+                    val stats = statsByName[meal.name] ?: return@compareByDescending 0.0
+                    val daysAgo = java.time.temporal.ChronoUnit.DAYS
+                        .between(stats.lastDateTime.toLocalDate(), referenceDate)
+                        .coerceAtLeast(0L)
+                    val recencyBonus = 3.0 / (1.0 + daysAgo / 7.0)
+                    stats.count * 2.0 + stats.sameTypeCount * 1.5 + recencyBonus
+                }
+                    .thenByDescending { statsByName[it.name]?.lastDateTime ?: LocalDateTime.MIN }
+                    .thenByDescending { it.id }
+            )
+        }
     }
 }

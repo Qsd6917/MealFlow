@@ -7,9 +7,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.nutritracker.data.DataExportManager
 import com.example.nutritracker.data.entity.AppLanguage
 import com.example.nutritracker.data.entity.ThemeMode
+import com.example.nutritracker.data.entity.User
 import com.example.nutritracker.data.repository.SettingsRepository
 import com.example.nutritracker.data.repository.UserRepository
 import com.example.nutritracker.util.LocaleHelper
+import com.example.nutritracker.util.WaterGoalCalc
 import com.example.nutritracker.widget.NutriTrackerWidgetUpdater
 import com.example.nutritracker.worker.ReminderScheduler
 import com.google.gson.Gson
@@ -34,6 +36,8 @@ data class SettingsState(
     val fatPct: Double = 0.25,
     val proteinPct: Double = 0.15,
     val waterGoalMl: Int = 2000,
+    val waterGoalAuto: Boolean = true,
+    val waterGoalRecommendedMl: Int = 2000,
     val waterQuickAmounts: List<Int> = listOf(150, 250, 350, 500),
     val aiApiKey: String = "",
     val aiBaseUrl: String = "",
@@ -63,13 +67,22 @@ class SettingsViewModel @Inject constructor(
 ) : AndroidViewModel(app) {
 
     private data class CalcPart(val dayBnd: Int, val kcalAdj: Double, val carb: Double, val fat: Double, val protein: Double)
-    private data class AiPart(val waterGoal: Int, val quickWater: List<Int>, val apiKey: String, val baseUrl: String, val model: String, val autoConfirm: Boolean)
+    private data class AiPart(
+        val waterGoal: Int,
+        val waterAuto: Boolean,
+        val quickWater: List<Int>,
+        val apiKey: String,
+        val baseUrl: String,
+        val model: String,
+        val autoConfirm: Boolean
+    )
     private data class PrefsPart(
         val theme: ThemeMode,
         val language: AppLanguage,
         val dynamicColor: Boolean,
         val useKj: Boolean,
-        val imperial: Boolean
+        val imperial: Boolean,
+        val user: User?
     )
     private data class ReminderPart(val mealOn: Boolean, val bMin: Int, val lMin: Int, val dMin: Int, val waterOn: Boolean, val waterInterval: Int)
 
@@ -82,10 +95,21 @@ class SettingsViewModel @Inject constructor(
     ) { db, ka, c, f, p -> CalcPart(db, ka, c, f, p) }
 
     private val aiFlow = combine(
-        combine(settingsRepo.waterGoalMl, settingsRepo.waterQuickAmounts, settingsRepo.aiAutoConfirm) { wg, wq, ac -> Triple(wg, wq, ac) },
+        combine(settingsRepo.waterGoalMl, settingsRepo.waterGoalAuto, settingsRepo.waterQuickAmounts, settingsRepo.aiAutoConfirm) { wg, auto, wq, ac ->
+            listOf(wg, auto, wq, ac)
+        },
         combine(settingsRepo.aiApiKey, settingsRepo.aiBaseUrl, settingsRepo.aiModel) { k, u, m -> Triple(k, u, m) }
     ) { w, ai ->
-        AiPart(w.first, w.second, ai.first, ai.second, ai.third, w.third)
+        @Suppress("UNCHECKED_CAST")
+        AiPart(
+            waterGoal = w[0] as Int,
+            waterAuto = w[1] as Boolean,
+            quickWater = w[2] as List<Int>,
+            apiKey = ai.first,
+            baseUrl = ai.second,
+            model = ai.third,
+            autoConfirm = w[3] as Boolean
+        )
     }
 
     private val prefsFlow = combine(
@@ -95,7 +119,7 @@ class SettingsViewModel @Inject constructor(
         settingsRepo.useKj,
         userRepo.getUserFlow()
     ) { tm, lang, dc, kj, u ->
-        PrefsPart(tm, lang, dc, kj, u?.usesImperialUnits ?: false)
+        PrefsPart(tm, lang, dc, kj, u?.usesImperialUnits ?: false, u)
     }
 
     private val reminderFlow = combine(
@@ -117,7 +141,9 @@ class SettingsViewModel @Inject constructor(
             carbPct = calc.carb,
             fatPct = calc.fat,
             proteinPct = calc.protein,
-            waterGoalMl = ai.waterGoal,
+            waterGoalMl = WaterGoalCalc.effectiveGoalMl(prefs.user, ai.waterGoal, ai.waterAuto),
+            waterGoalAuto = ai.waterAuto,
+            waterGoalRecommendedMl = WaterGoalCalc.recommendedMl(prefs.user),
             waterQuickAmounts = ai.quickWater,
             aiApiKey = ai.apiKey,
             aiBaseUrl = ai.baseUrl,
@@ -161,7 +187,17 @@ class SettingsViewModel @Inject constructor(
 
     fun updateWaterGoal(ml: Int) {
         viewModelScope.launch {
+            settingsRepo.setWaterGoalAuto(false)
             settingsRepo.setWaterGoalMl(ml.coerceIn(100, 20000))
+            NutriTrackerWidgetUpdater.enqueueUpdate(app)
+        }
+    }
+
+    fun resetWaterGoalToAuto() {
+        viewModelScope.launch {
+            val recommended = WaterGoalCalc.recommendedMl(userRepo.getUserFlow().first())
+            settingsRepo.setWaterGoalAuto(true)
+            settingsRepo.setWaterGoalMl(recommended)
             NutriTrackerWidgetUpdater.enqueueUpdate(app)
         }
     }

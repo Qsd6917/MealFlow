@@ -22,6 +22,11 @@ object PersonalPortions {
     @Volatile
     private var loaded: Boolean = false
 
+    internal fun reload(context: Context) = synchronized(this) {
+        loaded = false
+        load(context)
+    }
+
     fun load(context: Context) {
         if (loaded) return
         synchronized(this) {

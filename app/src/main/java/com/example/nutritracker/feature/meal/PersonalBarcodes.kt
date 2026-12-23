@@ -1,6 +1,8 @@
 package com.example.nutritracker.feature.meal
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.example.nutritracker.data.entity.Meal
 import com.example.nutritracker.data.entity.MealSource
 import com.google.gson.Gson
@@ -58,6 +60,11 @@ object PersonalBarcodes {
     @Volatile
     private var loaded: Boolean = false
 
+    internal fun reload(context: Context) = synchronized(this) {
+        loaded = false
+        load(context)
+    }
+
     fun load(context: Context) {
         if (loaded) return
         synchronized(this) {
@@ -80,15 +87,20 @@ object PersonalBarcodes {
 
     fun lookup(barcode: String): Meal? = entries[barcode.trim()]?.toMeal()
 
-    fun save(context: Context, barcode: String, meal: Meal) {
+    suspend fun find(context: Context, barcode: String) = withContext(Dispatchers.IO) {
+        load(context)
+        lookup(barcode)
+    }
+
+    suspend fun save(context: Context, barcode: String, meal: Meal) = withContext(Dispatchers.IO) {
         val code = barcode.trim()
-        if (code.isEmpty() || meal.name.isBlank()) return
+        if (code.isEmpty() || meal.name.isBlank()) return@withContext
         load(context)
         synchronized(this) {
             val map = LinkedHashMap(entries)
             map[code] = BarcodeFoodEntry.fromMeal(code, meal)
+            persist(context, map)
             entries = map
-            persist(context)
         }
     }
 
@@ -111,8 +123,8 @@ object PersonalBarcodes {
             parsed.forEach { item ->
                 if (!merge || item.barcode !in map) map[item.barcode] = item
             }
+            persist(context, map)
             entries = map
-            persist(context)
         }
         return parsed.size
     }
@@ -122,7 +134,7 @@ object PersonalBarcodes {
         loaded = true
     }
 
-    private fun persist(context: Context) {
+    private fun persist(context: Context, entries: Map<String, BarcodeFoodEntry>) {
         File(context.filesDir, FILE_NAME).writeText(Gson().toJson(entries.values.toList()), Charsets.UTF_8)
     }
 }

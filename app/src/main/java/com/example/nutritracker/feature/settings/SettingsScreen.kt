@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -341,7 +342,30 @@ fun SettingsScreen(
             elevation = CardDefaults.elevatedCardElevation(defaultElevation = Dimens.CardElevation)
         ) {
             Column(modifier = Modifier.padding(Dimens.CardInnerPadding), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(tr("饮水目标与快捷杯量", "Hydration Goal & Quick Amounts"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(tr("饮水目标与快捷杯量", "Hydration Goal & Quick Amounts"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+                    AssistChip(
+                        onClick = { if (!state.waterGoalAuto) vm.resetWaterGoalToAuto() },
+                        label = {
+                            Text(
+                                if (state.waterGoalAuto) tr("自动推荐", "Auto") else tr("自定义 · 恢复推荐", "Custom · Reset"),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    )
+                }
+                Text(
+                    text = tr(
+                        "按体重、性别和年龄推荐：${state.waterGoalRecommendedMl} ml（参照《中国居民膳食指南》30–35 ml/kg，不含运动波动）",
+                        "Recommended from weight, sex & age: ${state.waterGoalRecommendedMl} ml (30–35 ml/kg baseline)"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 val wgVal = waterGoalDraft.toIntOrNull()
                 val wgValid = wgVal != null && wgVal in 100..20000
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -356,7 +380,7 @@ fun SettingsScreen(
                     )
                     FilledTonalButton(
                         onClick = { wgVal?.let { vm.updateWaterGoal(it) } },
-                        enabled = wgValid && wgVal != state.waterGoalMl
+                        enabled = wgValid && (wgVal != state.waterGoalMl || state.waterGoalAuto)
                     ) { Text(tr("应用", "Apply")) }
                 }
                 Row(
@@ -903,7 +927,13 @@ private fun AiConfigDialog(
                     value = url,
                     onValueChange = { url = it },
                     label = { Text("Base URL") },
-                    placeholder = { Text("https://api.openai.com/v1") },
+                    placeholder = {
+                        Text(
+                            text = "https://api.openai.com/v1",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -911,7 +941,13 @@ private fun AiConfigDialog(
                     value = mdl,
                     onValueChange = { mdl = it },
                     label = { Text(tr("模型名称", "Model Name")) },
-                    placeholder = { Text("gpt-4o-mini / qwen-vl-plus") },
+                    placeholder = {
+                        Text(
+                            text = "gpt-4o-mini / qwen-vl-plus",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

@@ -21,6 +21,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.nutritracker.feature.meal.parts
+import com.example.nutritracker.feature.meal.ingredientScale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -65,6 +66,7 @@ fun HomeScreen(
     vm: HomeViewModel = hiltViewModel()
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val foodLibrary by vm.foodLibrary.collectAsStateWithLifecycle()
     val aiTasks by vm.aiTasks.collectAsStateWithLifecycle()
     val aiActiveCount by vm.aiActiveCount.collectAsStateWithLifecycle()
     val pendingConfirmTasks by vm.aiPendingConfirmTasks.collectAsStateWithLifecycle()
@@ -137,7 +139,7 @@ fun HomeScreen(
         }
     }
 
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     var collapsedSections by rememberSaveable { mutableStateOf((1 shl IntakeType.suggestForTime().ordinal).inv()) }
     val logicalEpoch = state.logicalToday.toEpochDay()
 
@@ -160,9 +162,9 @@ fun HomeScreen(
                 item("today") {
                     val date = state.logicalToday
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Surface(shape = RoundedCornerShape(10.dp), color = Color(0xFF144C40)) {
+                        Surface(shape = RoundedCornerShape(7.dp), color = Color(0xFF126B50)) {
                             Image(androidx.compose.ui.res.painterResource(com.example.nutritracker.R.drawable.ic_launcher_foreground),
-                                null, Modifier.size(34.dp).graphicsLayer(scaleX = 1.28f, scaleY = 1.28f))
+                                null, Modifier.size(34.dp).graphicsLayer(scaleX = 1.505f, scaleY = 1.505f))
                         }
                         Spacer(Modifier.width(8.dp))
                         Text(tr("食序", "MealFlow"), fontSize = 22.sp, fontWeight = FontWeight.Bold)
@@ -377,6 +379,8 @@ fun HomeScreen(
         AiResultReviewDialog(
             task = task,
             useKj = state.useKj,
+            foodLibrary = foodLibrary,
+            onSaveCustomFood = { vm.saveCustomFood(it) },
             onDismiss = { reviewingTask = null },
             onDiscard = {
                 vm.dismissAiTask(task.id)
@@ -542,7 +546,7 @@ private fun MealIntakeItem(
     val kcal = meal.energyKcal100 * intake.amount / 100.0
 
     val parts=remember(meal.foodItemsJson) { meal.parts() }
-    val factor=intake.amount/(meal.portionGrams?.takeIf { it>0 } ?: intake.amount.coerceAtLeast(1.0))
+    val factor = meal.ingredientScale(intake.amount, parts)
     var details by rememberSaveable(intake.id) { mutableStateOf(false) }
     Card(
         modifier = Modifier

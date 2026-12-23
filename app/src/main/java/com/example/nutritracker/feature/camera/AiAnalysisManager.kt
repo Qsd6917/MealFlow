@@ -21,7 +21,7 @@ import javax.inject.Singleton
 
 enum class AnalysisMode { IMAGE, TEXT }
 
-enum class TaskStatus { PENDING, ANALYZING, AWAITING_CONFIRM, SUCCESS, FAILED, CANCELLED }
+enum class TaskStatus { PENDING, ANALYZING, AWAITING_CONFIRM, SAVING, SUCCESS, FAILED, CANCELLED }
 
 data class AnalysisTask(
     val id: Int,
@@ -33,7 +33,8 @@ data class AnalysisTask(
     val date: LocalDate = LocalDate.now(),
     val status: TaskStatus = TaskStatus.PENDING,
     val result: AnalysisResult? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val multiplier: Double = 1.0
 )
 
 @Singleton
@@ -41,6 +42,7 @@ class AiAnalysisManager @Inject constructor(
     @ApplicationContext private val appContext: Context,
     private val okHttpClient: OkHttpClient,
     private val gson: Gson,
+    private val transactions: DatabaseTransactionRunner,
     private val mealRepo: MealRepository,
     private val intakeRepo: IntakeRepository,
     private val trackedDayRepo: TrackedDayRepository,
@@ -121,6 +123,7 @@ class AiAnalysisManager @Inject constructor(
     }
 
     fun cancelTask(taskId: Int) {
+        if (_tasks.value.any { it.id == taskId && it.status == TaskStatus.SAVING }) return
         runningJobs.remove(taskId)?.cancel()
         val task = _tasks.value.find { it.id == taskId }
         if (task != null) {
@@ -131,6 +134,7 @@ class AiAnalysisManager @Inject constructor(
     }
 
     fun dismissTask(taskId: Int) {
+        if (_tasks.value.any { it.id == taskId && it.status == TaskStatus.SAVING }) return
         val task = _tasks.value.find { it.id == taskId }
         if (task != null) {
             if (task.uris.isNotEmpty()) ImageUtils.cleanupTempFiles(appContext, task.uris)
@@ -218,6 +222,26 @@ class AiAnalysisManager @Inject constructor(
         runningJobs[task.id] = job
     }
 
+    val foodLibrary: Flow<List<Meal>> = mealRepo.getLibraryFlow()
+
+    suspend fun saveCustomFood(meal: Meal): Result<Meal> = runCatching {
+        val trimmedName = meal.name.trim()
+        require(trimmedName.isNotEmpty()) { "Food name cannot be empty" }
+        val existing = mealRepo.getAll().firstOrNull {
+            !it.isArchived && it.source == MealSource.CUSTOM && it.name == trimmedName
+        }
+        val toSave = meal.copy(
+            id = existing?.id ?: 0L,
+            name = trimmedName,
+            source = MealSource.CUSTOM,
+            isArchived = false,
+            isFavorite = existing?.isFavorite ?: meal.isFavorite
+        )
+        val savedId = mealRepo.upsert(toSave)
+        check(savedId > 0L) { "Failed to save custom food" }
+        toSave.copy(id = savedId)
+    }
+
     /**
      * Commits an interactively reviewed/edited AI analysis task into Room.
      */
@@ -232,42 +256,63 @@ class AiAnalysisManager @Inject constructor(
         thumbnailPath: String?
     ) {
         scope.launch {
-            val scale = multiplier.coerceIn(0.1, 10.0)
-            val scaledItems = editedItems.map { item ->
-                item.copy(
-                    weightG = item.weightG * scale,
-                    calories = item.calories * scale,
-                    protein = item.protein * scale,
-                    fat = item.fat * scale,
-                    carbs = item.carbs * scale,
-                    fiberG = item.fiberG?.times(scale),
-                    sugarsG = item.sugarsG?.times(scale),
-                    saturatedFatG = item.saturatedFatG?.times(scale),
-                    sodiumMg = item.sodiumMg?.times(scale),
-                    cholesterolMg = item.cholesterolMg?.times(scale)
+            // Main.immediate serializes this claim before the first suspend point.
+            val pending = _tasks.value.firstOrNull {
+                it.id == taskId && it.status == TaskStatus.AWAITING_CONFIRM
+            } ?: return@launch
+            updateTask(taskId) { it.copy(status = TaskStatus.SAVING) }
+            try {
+                require(multiplier.isFinite() && multiplier > 0)
+                val scale = multiplier.coerceIn(0.1, 10.0)
+                val scaledItems = editedItems.map { item ->
+                    item.copy(
+                        weightG = item.weightG * scale,
+                        calories = item.calories * scale,
+                        protein = item.protein * scale,
+                        fat = item.fat * scale,
+                        carbs = item.carbs * scale,
+                        fiberG = item.fiberG?.times(scale),
+                        sugarsG = item.sugarsG?.times(scale),
+                        saturatedFatG = item.saturatedFatG?.times(scale),
+                        sodiumMg = item.sodiumMg?.times(scale),
+                        cholesterolMg = item.cholesterolMg?.times(scale)
+                    )
+                }
+                val scaledFallback = fallbackResult.copy(
+                    mealName = mealName,
+                    totalCalories = fallbackResult.totalCalories * scale,
+                    totalProtein = fallbackResult.totalProtein * scale,
+                    totalFat = fallbackResult.totalFat * scale,
+                    totalCarbs = fallbackResult.totalCarbs * scale,
+                    totalFiberG = fallbackResult.totalFiberG?.times(scale),
+                    totalSugarsG = fallbackResult.totalSugarsG?.times(scale),
+                    totalSaturatedFatG = fallbackResult.totalSaturatedFatG?.times(scale),
+                    totalSodiumMg = fallbackResult.totalSodiumMg?.times(scale),
+                    totalCholesterolMg = fallbackResult.totalCholesterolMg?.times(scale)
                 )
+                persistAnalysisResult(
+                    mealName = mealName.ifBlank { resolveMealName(fallbackResult) },
+                    items = scaledItems,
+                    fallbackTotals = scaledFallback,
+                    thumbnailPath = thumbnailPath,
+                    intakeType = intakeType,
+                    date = date
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                val draft = fallbackResult.copy(mealName = mealName, foodItems = editedItems)
+                updateTask(taskId) {
+                    pending.copy(intakeType = intakeType, date = date,
+                        multiplier = multiplier.takeIf { it.isFinite() } ?: 1.0,
+                        result = AnalysisResult(draft, thumbnailPath))
+                }
+                _analysisError.value = LocaleHelper.tr(LocaleHelper.isChinese(appContext),
+                    "保存失败，请检查食材后重试", "Save failed. Check ingredients and retry.")
+                return@launch
             }
-            val scaledFallback = fallbackResult.copy(
-                mealName = mealName,
-                totalCalories = fallbackResult.totalCalories * scale,
-                totalProtein = fallbackResult.totalProtein * scale,
-                totalFat = fallbackResult.totalFat * scale,
-                totalCarbs = fallbackResult.totalCarbs * scale,
-                totalFiberG = fallbackResult.totalFiberG?.times(scale),
-                totalSugarsG = fallbackResult.totalSugarsG?.times(scale),
-                totalSaturatedFatG = fallbackResult.totalSaturatedFatG?.times(scale),
-                totalSodiumMg = fallbackResult.totalSodiumMg?.times(scale),
-                totalCholesterolMg = fallbackResult.totalCholesterolMg?.times(scale)
-            )
-            persistAnalysisResult(
-                mealName = mealName.ifBlank { resolveMealName(fallbackResult) },
-                items = scaledItems,
-                fallbackTotals = scaledFallback,
-                thumbnailPath = thumbnailPath,
-                intakeType = intakeType,
-                date = date
-            )
             _tasks.update { list -> list.filterNot { it.id == taskId } }
+            runCatching { NutriTrackerWidgetUpdater.enqueueUpdate(appContext) }
             val isZh = LocaleHelper.isChinese(appContext)
             val typeLabel = LocaleHelper.mealTypeLabel(intakeType, isZh)
             _analysisSuccess.emit(LocaleHelper.tr(isZh, "已记录到$typeLabel", "Logged to $typeLabel"))
@@ -306,30 +351,31 @@ class AiAnalysisManager @Inject constructor(
 
         val foodItemsJson = if (hasItems) gson.toJson(items) else null
 
-        val mealId = mealRepo.upsert(
-            Meal(
-                name = mealName,
-                source = MealSource.AI_ANALYSIS,
-                energyKcal100 = totalKcal * factorTo100,
-                carbohydrates100 = totalCarbs * factorTo100,
-                fat100 = totalFat * factorTo100,
-                proteins100 = totalProtein * factorTo100,
-                fiber100 = sumOptional({ it.fiberG }, fallbackTotals.totalFiberG),
-                sugars100 = sumOptional({ it.sugarsG }, fallbackTotals.totalSugarsG),
-                saturatedFat100 = sumOptional({ it.saturatedFatG }, fallbackTotals.totalSaturatedFatG),
-                sodium100 = sumOptional({ it.sodiumMg }, fallbackTotals.totalSodiumMg),
-                cholesterol100 = sumOptional({ it.cholesterolMg }, fallbackTotals.totalCholesterolMg),
-                localImagePath = thumbnailPath,
-                foodItemsJson = foodItemsJson
-            )
-        )
-
         val offset = settingsRepo.dayBoundaryMinutes.first()
         val logicalToday = dayBoundaryCalc.currentLogicalDay(offset)
         val dateTime = if (date == logicalToday) LocalDateTime.now() else date.atTime(12, 0)
-        intakeRepo.upsert(Intake(mealId = mealId, intakeType = intakeType, amount = totalWeight, dateTime = dateTime))
-        trackedDayRepo.saveGoalSnapshot(date, 0.0, 0.0, 0.0, 0.0)
-        NutriTrackerWidgetUpdater.enqueueUpdate(appContext)
+        require(listOf(totalWeight, totalKcal, totalCarbs, totalFat, totalProtein).all { it.isFinite() && it >= 0 })
+        transactions.runInTransaction {
+            val mealId = mealRepo.upsert(
+                Meal(
+                    name = mealName,
+                    source = MealSource.AI_ANALYSIS,
+                    energyKcal100 = totalKcal * factorTo100,
+                    carbohydrates100 = totalCarbs * factorTo100,
+                    fat100 = totalFat * factorTo100,
+                    proteins100 = totalProtein * factorTo100,
+                    fiber100 = sumOptional({ it.fiberG }, fallbackTotals.totalFiberG),
+                    sugars100 = sumOptional({ it.sugarsG }, fallbackTotals.totalSugarsG),
+                    saturatedFat100 = sumOptional({ it.saturatedFatG }, fallbackTotals.totalSaturatedFatG),
+                    sodium100 = sumOptional({ it.sodiumMg }, fallbackTotals.totalSodiumMg),
+                    cholesterol100 = sumOptional({ it.cholesterolMg }, fallbackTotals.totalCholesterolMg),
+                    localImagePath = thumbnailPath,
+                    foodItemsJson = foodItemsJson
+                )
+            )
+            intakeRepo.upsert(Intake(mealId = mealId, intakeType = intakeType, amount = totalWeight, dateTime = dateTime))
+            trackedDayRepo.saveGoalSnapshot(date, 0.0, 0.0, 0.0, 0.0)
+        }
     }
 
     private fun resolveMealName(nutrition: NutritionResult): String =

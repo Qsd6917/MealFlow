@@ -43,6 +43,13 @@ class MealRepository(
     private val dao: MealDao,
     private val intakeDao: IntakeDao
 ) {
+    suspend fun ensureStored(meal: Meal): Meal {
+        if (meal.id != 0L) return meal
+        val id = upsert(meal)
+        check(id > 0)
+        return meal.copy(id = id)
+    }
+
     suspend fun upsert(meal: Meal): Long = dao.upsert(meal).takeIf { it > 0L } ?: meal.id
     suspend fun getById(id: Long): Meal? = dao.getById(id)
     fun getAllFlow(): Flow<List<Meal>> = dao.getAllFlow()
@@ -55,10 +62,12 @@ class MealRepository(
 
     suspend fun deleteOrArchive(mealId: Long): DeleteMealResult {
         val existing = dao.getById(mealId)
-        val refCount = intakeDao.countByMealId(mealId)
-        return if (refCount == 0) {
-            dao.deleteById(mealId)
-            DeleteMealResult(physicallyDeleted = true, deletedImagePath = existing?.localImagePath)
+        // Check references in the DELETE itself to avoid cascading a concurrent insert.
+        return if (dao.deleteIfUnused(mealId) > 0) {
+            val unusedImage = existing?.localImagePath?.takeUnless { path ->
+                dao.getAll().any { it.localImagePath == path }
+            }
+            DeleteMealResult(physicallyDeleted = true, deletedImagePath = unusedImage)
         } else {
             dao.setArchived(mealId, true)
             DeleteMealResult(physicallyDeleted = false, deletedImagePath = null)

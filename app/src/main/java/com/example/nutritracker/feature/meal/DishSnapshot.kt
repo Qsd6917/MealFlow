@@ -3,10 +3,28 @@ package com.example.nutritracker.feature.meal
 import com.example.nutritracker.data.entity.*
 import com.example.nutritracker.feature.camera.NutritionResult.FoodItem
 import com.google.gson.Gson
+import kotlin.math.roundToInt
 
 fun Meal.parts():List<FoodItem> = foodItemsJson?.let {
     runCatching { Gson().fromJson(it, Array<FoodItem>::class.java).toList() }.getOrNull()
 }.orEmpty()
+
+// RecipeIntakeManager already scales the stored items by servings. Only checklist
+// dishes store a whole batch independent of the intake amount.
+internal fun Meal.batchWeight(): Double? =
+    portionGrams?.takeIf { source == MealSource.RECIPE && foodItemsJson != null &&
+        (portionLabel == "整份" || portionLabel == "成品") && it.isFinite() && it > 0.0 }
+
+internal fun Meal.isVirtualWholePortion(): Boolean =
+    batchWeight() == 100.0 && portionLabel == "整份"
+
+internal fun Meal.formatIntakeAmount(amount: Double, unit: String = "g"): String =
+    if (isVirtualWholePortion()) "${amount.roundToInt()}%" else "${amount.roundToInt()}$unit"
+
+internal fun Meal.ingredientScale(amount: Double, items: List<FoodItem>): Double {
+    val basis = batchWeight() ?: items.sumOf { it.weightG }
+    return if (basis > 0.0 && basis.isFinite()) amount / basis else 1.0
+}
 
 fun dishSnapshot(title:String, rows:List<IngredientDraft>, cooked:Double?):Meal {
     val items=rows.map { r ->

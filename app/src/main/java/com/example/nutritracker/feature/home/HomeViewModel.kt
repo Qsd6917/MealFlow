@@ -80,6 +80,7 @@ class HomeViewModel @Inject constructor(
         val fatPct: Double,
         val proteinPct: Double,
         val waterGoalMl: Int,
+        val waterGoalAuto: Boolean,
         val waterQuickAmounts: List<Int>,
         val useKj: Boolean
     )
@@ -97,9 +98,10 @@ class HomeViewModel @Inject constructor(
         combine(
             settingsRepo.proteinPct,
             settingsRepo.waterGoalMl,
+            settingsRepo.waterGoalAuto,
             settingsRepo.waterQuickAmounts,
             settingsRepo.useKj
-        ) { p, wg, wq, kj -> listOf(p, wg, wq, kj) }
+        ) { p, wg, wAuto, wq, kj -> listOf(p, wg, wAuto, wq, kj) }
     ) { first, second ->
         @Suppress("UNCHECKED_CAST")
         HomePrefs(
@@ -109,8 +111,9 @@ class HomeViewModel @Inject constructor(
             fatPct = first[3] as Double,
             proteinPct = second[0] as Double,
             waterGoalMl = second[1] as Int,
-            waterQuickAmounts = second[2] as List<Int>,
-            useKj = second[3] as Boolean
+            waterGoalAuto = second[2] as Boolean,
+            waterQuickAmounts = second[3] as List<Int>,
+            useKj = second[4] as Boolean
         )
     }
 
@@ -173,7 +176,7 @@ class HomeViewModel @Inject constructor(
                 fatTracked = totalFat,
                 proteinTracked = totalProtein,
                 waterMl = waterMl,
-                waterGoalMl = prefs.waterGoalMl,
+                waterGoalMl = WaterGoalCalc.effectiveGoalMl(user, prefs.waterGoalMl, prefs.waterGoalAuto, activeDate),
                 waterEntries = waterEntries,
                 waterQuickAmounts = prefs.waterQuickAmounts,
                 mealSections = sections,
@@ -290,6 +293,11 @@ class HomeViewModel @Inject constructor(
     fun cancelAiTask(taskId: Int) = aiAnalysisManager.cancelTask(taskId)
     fun retryAiTask(taskId: Int) = aiAnalysisManager.retryTask(taskId)
     fun dismissAiTask(taskId: Int) = aiAnalysisManager.dismissTask(taskId)
+
+    val foodLibrary: StateFlow<List<Meal>> = aiAnalysisManager.foodLibrary
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    suspend fun saveCustomFood(meal: Meal): Result<Meal> = aiAnalysisManager.saveCustomFood(meal)
 
     fun confirmAiTask(
         taskId: Int,

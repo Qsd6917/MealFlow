@@ -54,6 +54,11 @@ object FoodReferenceDb {
     val builtInSize: Int get() = builtInEntries.size
     val customSize: Int get() = customEntries.size
 
+    internal fun reload(context: Context) = synchronized(this) {
+        loaded = false
+        load(context)
+    }
+
     fun load(context: Context, assetName: String = "food_ref.json") {
         if (loaded) return
         synchronized(this) {
@@ -343,10 +348,34 @@ object FoodReferenceDb {
         return if (maxKcal - minKcal >= 40.0) hits else emptyList()
     }
 
+    private val traditionalCategoryMap: Map<String, String> = mapOf(
+        "魚貝類" to "鱼贝类",
+        "加工調理食品及其他類" to "加工调理食品及其他类",
+        "蔬菜類" to "蔬菜类",
+        "水果類" to "水果类",
+        "肉類" to "肉类",
+        "調味料及香辛料類" to "调味料及香辛料类",
+        "糕餅點心類" to "糕饼点心类",
+        "穀物類" to "谷物类",
+        "乳品類" to "乳品类",
+        "蛋類" to "蛋类",
+        "飲料類" to "饮料类",
+        "菇類" to "菇类",
+        "澱粉類" to "淀粉类",
+        "豆類" to "豆类",
+        "堅果及種子類" to "坚果及种子类",
+        "油脂類" to "油脂类"
+    )
+
+    private fun normalizeCategory(raw: String): String {
+        val trimmed = raw.trim().ifEmpty { "其他" }
+        return traditionalCategoryMap[trimmed] ?: trimmed
+    }
+
     fun categories(limit: Int = 20): List<Pair<String, Int>> {
         if (entries.isEmpty()) return emptyList()
         return entries
-            .groupBy { it.c.trim().ifEmpty { "其他" } }
+            .groupBy { normalizeCategory(it.c) }
             .map { (cat, list) -> cat to list.size }
             .sortedByDescending { it.second }
             .take(limit)
@@ -355,7 +384,7 @@ object FoodReferenceDb {
     fun browseByCategory(category: String?, query: String, limit: Int = 80): List<Meal> {
         if (entries.isEmpty()) return emptyList()
         val cat = category?.trim().orEmpty()
-        val pool = if (cat.isEmpty()) entries else entries.filter { it.c.trim().ifEmpty { "其他" } == cat }
+        val pool = if (cat.isEmpty()) entries else entries.filter { normalizeCategory(it.c) == cat }
         val q = query.trim()
         if (q.isEmpty()) {
             return pool.take(limit).map { it.toMeal() }

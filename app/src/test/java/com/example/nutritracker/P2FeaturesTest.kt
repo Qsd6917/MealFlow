@@ -87,4 +87,24 @@ class P2FeaturesTest {
         assertEquals("Ferrero · Nutella", cached!!.name)
         PersonalBarcodes.setForTest(emptyList())
     }
+
+    @Test
+    fun servingIsNormalizedAndAmbiguousPortionsRejected() {
+        val item = NutritionLabelParser.parse("每份 30g 能量 150千卡 蛋白质 6g 脂肪 5g 碳水 20g 钠 30mg 糖 3g")!!
+        assertEquals(500.0, item.energyKcal100, 0.01)
+        assertEquals(20.0, item.proteins100, 0.01)
+        assertEquals(100.0, item.sodium100!!, 0.01)
+        assertEquals(10.0, item.sugars100!!, 0.01)
+        for (header in listOf("每份", "每份0克", "每100g 每份30克", "每100毫升", "Per serving"))
+            assertNull(NutritionLabelParser.parse("$header 能量150千卡"))
+    }
+
+    @Test
+    fun saturatedFatIsNotTotalFat() {
+        val item = NutritionLabelParser.parse("Saturated Fat 3g Total Fat 12g")!!
+        assertEquals(12.0, item.fat100, 0.01)
+        assertEquals(3.0, item.saturatedFat100!!, 0.01)
+        assertEquals(108.0, item.energyKcal100, 0.01)
+        assertEquals(0.0, NutritionLabelParser.parse("Energy 50 kcal Saturated Fat 3g")!!.fat100, 0.01)
+    }
 }

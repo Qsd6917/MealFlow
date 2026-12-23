@@ -41,10 +41,10 @@ class DataExportManagerTest {
         var waterSeq = 1L
     }
 
-    private fun buildManager(state: FakeDbState): DataExportManager {
+    private fun buildManager(state: FakeDbState, failCommit: Boolean = false): DataExportManager {
         val dbc = DayBoundaryCalc()
         val txRunner = object : DatabaseTransactionRunner {
-            override suspend fun <T> runInTransaction(block: suspend () -> T): T = block()
+            override suspend fun <T> runInTransaction(block: suspend () -> T): T = block().also { if (failCommit) error("commit failed") }
         }
         val userDao = object : UserDao {
             override suspend fun getUser() = state.user
@@ -66,7 +66,10 @@ class DataExportManagerTest {
             override suspend fun setFavorite(id: Long, favorite: Boolean) {}
             override suspend fun setArchived(id: Long, archived: Boolean) {}
             override suspend fun delete(meal: Meal) { state.meals.remove(meal) }
-            override suspend fun deleteById(id: Long) { state.meals.removeAll { it.id == id } }
+            override suspend fun deleteIfUnused(id: Long): Int {
+                if (state.intakes.any { it.mealId == id }) return 0
+                return if (state.meals.removeAll { it.id == id }) 1 else 0
+            }
         }
         val intakeDao = object : IntakeDao {
             override suspend fun upsert(intake: Intake): Long {
@@ -215,7 +218,7 @@ class DataExportManagerTest {
 
             // Pre-populate destination with the SAME meal under a different ID (99L) to verify ID remapping!
             val dstState = FakeDbState()
-            dstState.meals.add(Meal(id = 99, name = "燕麦牛奶", source = MealSource.MANUAL, energyKcal100 = 150.0))
+            dstState.meals.add(Meal(id = 99, name = "燕麦牛奶", source = MealSource.MANUAL, energyKcal100 = 150.0, fiber100 = 3.5))
             dstState.mealSeq = 100L
 
             val result = buildManager(dstState).importFromStream(ByteArrayInputStream(zipOut.toByteArray()), dstDir)
@@ -261,5 +264,95 @@ class DataExportManagerTest {
             parentEscapeTarget.delete()
             dstDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun sameNameDifferentNutritionPreservesHistory() = runTest {
+        val source = FakeDbState()
+        val milk = Meal(id = 1, name = "牛奶", energyKcal100 = 60.0)
+        source.meals.addAll(listOf(milk, milk.copy(id = 2, energyKcal100 = 40.0), milk.copy(id = 3, fiber100 = 2.0)))
+        for (id in 1L..2L) source.intakes.add(Intake(mealId = id, intakeType = IntakeType.BREAKFAST,
+            amount = 250.0, dateTime = LocalDateTime.of(2026, 1, 1, 8, 0)))
+        val dir = Files.createTempDirectory("milk").toFile()
+        try {
+            val bytes = ByteArrayOutputStream()
+            buildManager(source).exportToStream(bytes, dir)
+            val dest = FakeDbState()
+            repeat(2) { buildManager(dest).importFromStream(bytes.toByteArray().inputStream(), dir) }
+            assertEquals(3, dest.meals.size)
+            assertEquals(2, dest.intakes.size)
+            assertEquals(250.0, dest.intakes.sumOf { row ->
+                dest.meals.single { it.id == row.mealId }.energyKcal100 * row.amount / 100
+            }, 0.01)
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun mergeRestoresMissingOccurrencesWithoutCollapsingDistinctUnits() = runTest {
+        val source = FakeDbState()
+        val stamp = LocalDateTime.of(2026, 1, 1, 12, 0)
+        source.meals.add(Meal(id = 1, name = "牛奶"))
+        val intake = Intake(mealId = 1, intakeType = IntakeType.LUNCH, amount = 100.0, dateTime = stamp)
+        repeat(2) {
+            source.intakes.add(intake)
+            source.waterIntakes.add(WaterIntake(amountMl = 200, dateTime = stamp))
+            source.activities.add(UserActivityEntity(name = "步行", mets = 3.0,
+                durationMinutes = 10.0, burnedKcal = 30.0, dateTime = stamp))
+        }
+        source.intakes.add(intake.copy(unit = "ml"))
+        val dir = Files.createTempDirectory("merge").toFile()
+        try {
+            val bytes = ByteArrayOutputStream()
+            buildManager(source).exportToStream(bytes, dir)
+            val dest = FakeDbState()
+            repeat(3) { pass ->
+                if (pass == 1) dest.intakes.removeAt(0)
+                buildManager(dest).importFromStream(bytes.toByteArray().inputStream(), dir)
+                assertEquals(2, dest.intakes.count { it.unit == "g" })
+                assertEquals(1, dest.intakes.count { it.unit == "ml" })
+                assertEquals(2, dest.waterIntakes.size)
+                assertEquals(2, dest.activities.size)
+            }
+        } finally { dir.deleteRecursively() }
+    }
+
+    private fun zipWithImage(mib: Int): ByteArrayInputStream {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry("images/test.jpg"))
+            val block = ByteArray(65536)
+            repeat(mib * 16) { zip.write(block) }
+            zip.putNextEntry(ZipEntry("data.json"))
+            zip.write("{}".toByteArray())
+        }
+        return out.toByteArray().inputStream()
+    }
+
+    @Test
+    fun rollbackAndDietScopeLeaveNoFiles() = runTest {
+        val dir = Files.createTempDirectory("rollback").toFile()
+        try {
+            val images = File(dir, "images")
+            buildManager(FakeDbState()).importFromStream(zipWithImage(1), images,
+                com.example.nutritracker.data.ImportScope(includeDiet = false))
+            assertTrue(dir.list()!!.isEmpty())
+            val failure = runCatching {
+                buildManager(FakeDbState(), true).importFromStream(zipWithImage(1), images)
+            }.exceptionOrNull()
+            assertEquals("commit failed", failure?.message)
+            assertTrue(dir.list()!!.isEmpty())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun inflatedSizeIsBoundedAndStagingCleaned() = runTest {
+        val dir = Files.createTempDirectory("bounded").toFile()
+        try {
+            val failure = runCatching {
+                buildManager(FakeDbState()).importFromStream(zipWithImage(33), File(dir, "images"))
+            }.exceptionOrNull()
+            assertEquals("Backup size limit exceeded", failure?.message)
+            assertTrue(dir.list()!!.isEmpty())
+        } finally { dir.deleteRecursively() }
     }
 }

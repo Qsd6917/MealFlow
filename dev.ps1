@@ -18,7 +18,8 @@ try {
     }
     & .\gradlew.bat :app:testDebugUnitTest :app:assembleDebug
     if ($LASTEXITCODE) { throw "Build or tests failed" }
-    $out="app\build\outputs\apk\debug"
+    $buildDir = if ($env:MEALFLOW_ISOLATED_BUILD -eq "1") { "app\build\isolated" } else { "app\build" }
+    $out = Join-Path $buildDir "outputs\apk\debug"
     $meta=Get-Content "$out\output-metadata.json" -Raw | ConvertFrom-Json
     $id=$meta.applicationId
     if ($id -ne "dev.qdy.mealdiary" -or $meta.elements.Count -ne 1) {throw "Unexpected APK"}

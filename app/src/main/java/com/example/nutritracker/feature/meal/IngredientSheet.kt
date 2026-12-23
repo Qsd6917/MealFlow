@@ -29,6 +29,10 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
     var eaten by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
     var accept by remember(rows) { mutableStateOf(false) }
+    var openIndices by remember { mutableStateOf(setOf<Int>()) }
+    LaunchedEffect(rows.isEmpty()) {
+        if (rows.isEmpty()) openIndices = emptySet()
+    }
     val modes=listOf("智能解析","仅本地","AI 解析")
     val groups=rows.map { it.dish }.filter { it.isNotBlank() }.distinct()
     val grouped=groups.isNotEmpty()
@@ -85,17 +89,32 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
                                 listOf("25","50","100").forEach { n -> TextButton({eaten="";vm.percent=n}) { Text(n+"%") } }
                                 TextButton({vm.review(rows.map { it.copy(dish="") })}) { Text("拆分") }
                             }
-                            if(vm.cooked.toDoubleOrNull()?.let { it>0 }==true) OutlinedTextField(eaten,{ value ->
-                                eaten=value
-                                value.toDoubleOrNull()?.let { vm.percent=IngredientParser.fmt(100*it/vm.cooked.toDouble()) }
-                            },label={Text("实际食用 g · 可选")},keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal))
+                            if(vm.cooked.toDoubleOrNull()?.let { it>0 }==true) OutlinedTextField(
+                                eaten,
+                                { value ->
+                                    eaten=value
+                                    value.toDoubleOrNull()?.let { vm.percent=IngredientParser.fmt(100*it/vm.cooked.toDouble()) }
+                                },
+                                label={Text("实际食用 g · 可选")},
+                                singleLine=true,
+                                modifier=Modifier.fillMaxWidth(),
+                                keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal)
+                            )
                             Text("整份已知 %.1f 千卡".format(rows.filter { it.dish.isNotBlank() }.sumOf { it.total ?: 0.0 }))
+                            if (!valid) {
+                                val reason = when {
+                                    vm.cooked.isNotBlank() && (vm.cooked.toDoubleOrNull() ?: 0.0) !in 0.1..100000.0 ->
+                                        "成品重量需在 0.1–100000 g 之间"
+                                    else -> "食用比例需在 0–100% 之间"
+                                }
+                                Text(reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
                 itemsIndexed(rows) { i,row ->
-                    var open by remember(i) { mutableStateOf(row.name.isBlank()) }
-                    if(!open && row.name.isNotBlank()) Surface(onClick={open=true},shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
+                    val open = i in openIndices || row.name.isBlank()
+                    if(!open) Surface(onClick={openIndices = openIndices + i},shape=RoundedCornerShape(16.dp),color=MaterialTheme.colorScheme.surfaceContainerLow) {
                         Row(Modifier.fillMaxWidth().padding(16.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(row.name+"  "+row.grams+(if(row.grams.isBlank()) "" else if(row.volume) " ml" else " g"))
@@ -106,14 +125,21 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
                     } else Column {
                     IngredientCard(row, !vm.saving,
                         change = { next -> vm.review(vm.draft.toMutableList().apply { set(i,next) }) },
-                        remove = { vm.review(vm.draft.filterIndexed { index,_ -> index != i }) })
+                        remove = {
+                            openIndices = openIndices.filter { it != i }.map { if (it > i) it - 1 else it }.toSet()
+                            vm.review(vm.draft.filterIndexed { index,_ -> index != i })
+                        })
                     Row {
-                        TextButton({open=false}) { Text("收起") }
+                        TextButton({openIndices = openIndices - i}) { Text("收起") }
                         if(grouped) TextButton({vm.review(rows.mapIndexed { j,r -> if(i==j) r.copy(dish=if(r.dish.isBlank()) groups.first() else "") else r })}) { Text(if(row.dish.isBlank()) "加入菜品" else "单独记录") }
                     }
                     }
                 }
-                item { TextButton({vm.review(rows+IngredientDraft("","","",dish=groups.singleOrNull().orEmpty()))}) { Text("＋ 添加食材") } }
+                item { TextButton({
+                    val newIdx = rows.size
+                    openIndices = openIndices + newIdx
+                    vm.review(rows+IngredientDraft("","","",dish=groups.singleOrNull().orEmpty()))
+                }) { Text("＋ 添加食材") } }
             }
             if(pending>0) Row(verticalAlignment=Alignment.CenterVertically) {
                 Checkbox(accept,{accept=it})
@@ -196,13 +222,14 @@ private fun IngredientCard(row: IngredientDraft, enabled:Boolean, change:(Ingred
                     label={Text((if(row.whole) "整份" else if(row.volume) "每100ml" else "每100g") + if(row.kj) " 千焦" else " 千卡")},
                     singleLine=true, keyboardOptions=keyboard, modifier=Modifier.weight(1.4f), enabled=enabled)
             }
-            Row {
-                TextButton(onClick={change(row.copy(volume=!row.volume,grams="",energy="",food=null,note="请重新填写"))}, enabled=enabled) { Text(if(row.volume) "改用 g" else "改用 ml") }
-                TextButton(onClick={change(row.copy(whole=!row.whole,note="手动标注"))}, enabled=enabled) {
-                    Text(if(row.whole) "按百单位填" else "改按整份填")
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick={change(row.copy(volume=!row.volume,grams="",energy="",food=null,note="请重新填写"))}, enabled=enabled) { Text(if(row.volume) "改用 g" else "改用 ml", maxLines=1, softWrap=false) }
+                TextButton(onClick={change(row.toggleWhole())}, enabled=enabled) {
+                    Text(if(row.whole) "按百单位填" else "改按整份填", maxLines=1, softWrap=false)
                 }
                 TextButton(onClick={change(row.toggleKj())}, enabled=enabled) {
-                    Text(if(row.kj) "改填千卡" else "改填千焦")
+                    Text(if(row.kj) "改填千卡" else "改填千焦", maxLines=1, softWrap=false)
                 }
             }
         }

@@ -1,6 +1,8 @@
 package com.example.nutritracker.feature.meal
 
 import com.example.nutritracker.data.entity.Meal
+import com.example.nutritracker.data.entity.MealSource
+import com.example.nutritracker.feature.camera.NutritionResult
 import com.example.nutritracker.util.UnitCalc
 import java.text.Normalizer
 import kotlin.math.roundToInt
@@ -26,6 +28,17 @@ data class IngredientDraft(
             IngredientParser.fmt((v * 10.0).roundToInt() / 10.0)
         } ?: energy
         return copy(energy = converted, kj = nextKj, note = "手动标注")
+    }
+
+    fun toggleWhole(): IngredientDraft {
+        val nextWhole = !whole
+        val raw = energy.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+        val amt = amount
+        val converted = if (raw != null && amt != null) {
+            val v = if (nextWhole) raw * amt / 100.0 else raw * 100.0 / amt
+            if (v.isFinite() && v >= 0.0) IngredientParser.fmt((v * 10.0).roundToInt() / 10.0) else energy
+        } else energy
+        return copy(energy = converted, whole = nextWhole, note = "手动标注")
     }
 }
 
@@ -103,7 +116,7 @@ object IngredientParser {
         val q = name.trim()
         if (q.isEmpty()) return null to null
         val terms = FoodReferenceDb.expandAliases(q)
-        val activeLibrary = library.filterNot { it.isArchived }
+        val activeLibrary = library.filterNot { it.isArchived || it.source == MealSource.RECIPE }
         for (term in terms) {
             val matches = activeLibrary.filter { it.name == term }
             if (matches.isNotEmpty()) {
@@ -116,6 +129,69 @@ object IngredientParser {
             pantry.find { it.name == term }?.let { return it to "离线兜底" }
         }
         return null to null
+    }
+
+    fun searchFoodCandidates(
+        query: String,
+        library: List<Meal> = emptyList(),
+        limit: Int = 8
+    ): List<Pair<Meal, String>> {
+        val q = query.trim()
+        if (q.isEmpty() || limit <= 0) return emptyList()
+        val terms = FoodReferenceDb.expandAliases(q)
+        val activeLibrary = library.filterNot { it.isArchived || it.source == MealSource.RECIPE }
+        val result = LinkedHashMap<String, Pair<Meal, String>>()
+
+        // 1. Personal library (highest priority)
+        val libMatches = activeLibrary.mapNotNull { meal ->
+            val score = terms.mapIndexed { idx, term ->
+                val raw = when {
+                    meal.name == term -> 100
+                    meal.name.startsWith(term, ignoreCase = true) -> 75
+                    meal.name.contains(term, ignoreCase = true) -> 50
+                    else -> 0
+                }
+                if (raw <= 0) 0 else if (idx == 0) raw else (raw - 5).coerceAtLeast(1)
+            }.maxOrNull() ?: 0
+            if (score > 0) meal to (score + if (meal.isFavorite) 10 else 0) else null
+        }.sortedWith(compareByDescending<Pair<Meal, Int>> { it.second }.thenBy { it.first.name.length })
+
+        libMatches.forEach { (meal, _) ->
+            result.putIfAbsent(meal.name, meal to "个人食物库")
+        }
+
+        // 2. Reference food DB
+        FoodReferenceDb.search(q, limit = limit * 2).forEach { meal ->
+            result.putIfAbsent(meal.name, meal to "参考食物库")
+        }
+
+        // 3. Built-in offline pantry fallback
+        pantry.filter { meal ->
+            terms.any { term -> meal.name == term || meal.name.contains(term, ignoreCase = true) }
+        }.forEach { meal ->
+            result.putIfAbsent(meal.name, meal to "离线兜底")
+        }
+
+        return result.values.take(limit)
+    }
+
+    fun foodItemFromMeal(meal: Meal, weightG: Double, dish: String? = null): NutritionResult.FoodItem {
+        val safeWeight = weightG.coerceAtLeast(1.0)
+        val factor = safeWeight / 100.0
+        return NutritionResult.FoodItem(
+            name = meal.name,
+            weightG = safeWeight,
+            calories = meal.energyKcal100 * factor,
+            protein = meal.proteins100 * factor,
+            fat = meal.fat100 * factor,
+            carbs = meal.carbohydrates100 * factor,
+            fiberG = meal.fiber100?.times(factor),
+            sugarsG = meal.sugars100?.times(factor),
+            saturatedFatG = meal.saturatedFat100?.times(factor),
+            sodiumMg = meal.sodium100?.times(factor),
+            cholesterolMg = meal.cholesterol100?.times(factor),
+            dish = dish
+        )
     }
 
     fun parseStructured(text: String, library: List<Meal> = emptyList()): ParsedInput {

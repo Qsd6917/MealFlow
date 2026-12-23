@@ -96,4 +96,36 @@ class CalculationsTest {
     fun `met calculation`() {
         assertEquals(280.0, MetCalc.getBurnedKcal(70.0, 8.0, 30.0), 0.01)
     }
+
+    @Test
+    fun `water goal scales by weight sex and age`() {
+        val ref = LocalDate.of(2026, 12, 20)
+        val male70 = sampleUser(gender = Gender.MALE, weightKg = 70.0)
+        val female55 = sampleUser(gender = Gender.FEMALE, weightKg = 55.0)
+        val seniorMale70 = male70.copy(birthday = ref.minusYears(70))
+
+        // 70 * 35 = 2450
+        assertEquals(2450, WaterGoalCalc.recommendedMl(male70, ref))
+        // 55 * 30 = 1650
+        assertEquals(1650, WaterGoalCalc.recommendedMl(female55, ref))
+        // 70 * (35 - 2) = 2310 -> rounds to 2300
+        assertEquals(2300, WaterGoalCalc.recommendedMl(seniorMale70, ref))
+        // Missing user falls back to 2000
+        assertEquals(2000, WaterGoalCalc.recommendedMl(null, ref))
+        // Manual override takes precedence when auto disabled
+        assertEquals(1800, WaterGoalCalc.effectiveGoalMl(male70, manualGoalMl = 1800, autoEnabled = false, ref))
+        assertEquals(2450, WaterGoalCalc.effectiveGoalMl(male70, manualGoalMl = 1800, autoEnabled = true, ref))
+    }
+
+    @Test
+    fun `physical activity database covers mi fitness sports with unique codes`() {
+        val all = PhysicalActivityDatabase.getAllActivities()
+        assertTrue("Expected >= 150 activities, got ${all.size}", all.size >= 150)
+        assertEquals(all.size, all.map { it.code }.distinct().size)
+        listOf("自由训练", "越野跑", "爬楼梯", "蛙泳", "尊巴", "飞盘", "八段锦", "台球", "五禽戏", "撸铁", "爬楼", "跳操", "健身环", "快走").forEach { kw ->
+            assertTrue("Missing $kw", PhysicalActivityDatabase.searchActivities(kw).isNotEmpty())
+        }
+        assertNotNull(PhysicalActivityDatabase.findByName("游泳"))
+        assertNotNull(PhysicalActivityDatabase.findByName("楼梯机"))
+    }
 }

@@ -111,8 +111,8 @@ class FoodLibraryViewModel @Inject constructor(
                 } else {
                     LocaleHelper.tr(
                         isZh,
-                        "该食物有历史记录引用，已从食物库隐藏",
-                        "Used in past entries — archived from library"
+                        "该食物仍被记录或食谱引用，已从食物库隐藏",
+                        "Used in entries or recipes — archived from library"
                     )
                 }
             )

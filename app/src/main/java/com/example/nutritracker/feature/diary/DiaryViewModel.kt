@@ -73,6 +73,7 @@ class DiaryViewModel @Inject constructor(
         val fatPct: Double,
         val proteinPct: Double,
         val waterGoal: Int,
+        val waterGoalAuto: Boolean,
         val waterQuickAmounts: List<Int>,
         val useKj: Boolean
     )
@@ -87,9 +88,10 @@ class DiaryViewModel @Inject constructor(
         combine(
             settingsRepo.proteinPct,
             settingsRepo.waterGoalMl,
+            settingsRepo.waterGoalAuto,
             settingsRepo.waterQuickAmounts,
             settingsRepo.useKj
-        ) { p, wg, wq, kj -> listOf(p, wg, wq, kj) }
+        ) { p, wg, wAuto, wq, kj -> listOf(p, wg, wAuto, wq, kj) }
     ) { first, second ->
         @Suppress("UNCHECKED_CAST")
         DiaryPrefs(
@@ -99,8 +101,9 @@ class DiaryViewModel @Inject constructor(
             fatPct = first[3] as Double,
             proteinPct = second[0] as Double,
             waterGoal = second[1] as Int,
-            waterQuickAmounts = second[2] as List<Int>,
-            useKj = second[3] as Boolean
+            waterGoalAuto = second[2] as Boolean,
+            waterQuickAmounts = second[3] as List<Int>,
+            useKj = second[4] as Boolean
         )
     }
 
@@ -182,7 +185,7 @@ class DiaryViewModel @Inject constructor(
                 activities = activities,
                 waterEntries = waterEntries,
                 waterMl = waterEntries.sumOf { it.amountMl },
-                waterGoalMl = prefs.waterGoal,
+                waterGoalMl = WaterGoalCalc.effectiveGoalMl(user, prefs.waterGoal, prefs.waterGoalAuto, date),
                 waterQuickAmounts = prefs.waterQuickAmounts,
                 user = user,
                 isBelowKcalFloor = user != null && calorieGoal > 0 && CalorieGoalCalc.isBelowRecommendedFloor(calorieGoal, user),

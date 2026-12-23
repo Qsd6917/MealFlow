@@ -23,7 +23,9 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.zip.ZipOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -57,6 +59,7 @@ data class ExportBundle(
         @SerializedName("fatPct") val fatPct: Double? = null,
         @SerializedName("proteinPct") val proteinPct: Double? = null,
         @SerializedName("waterGoalMl") val waterGoalMl: Int? = null,
+        @SerializedName("waterGoalAuto") val waterGoalAuto: Boolean? = null,
         @SerializedName("waterQuickAmounts") val waterQuickAmounts: List<Int>? = null,
         @SerializedName("onboardingDone") val onboardingDone: Boolean? = null,
         @SerializedName("themeMode") val themeMode: String? = null,
@@ -244,6 +247,7 @@ class DataExportManager @Inject constructor(
                 fatPct = s.fatPct.first(),
                 proteinPct = s.proteinPct.first(),
                 waterGoalMl = s.waterGoalMl.first(),
+                waterGoalAuto = s.waterGoalAuto.first(),
                 waterQuickAmounts = s.waterQuickAmounts.first(),
                 onboardingDone = s.onboardingDone.first(),
                 themeMode = s.themeMode.first().name,
@@ -417,310 +421,281 @@ class DataExportManager @Inject constructor(
         }
     }
 
-    suspend fun importFromStream(inputStream: InputStream, imagesDir: File, scope: ImportScope = ImportScope()): ImportResult {
-        val isZh = context?.let { LocaleHelper.isChinese(it) } ?: LocaleHelper.isCurrentLocaleChinese()
-        val entries = mutableMapOf<String, ByteArray>()
-        ZipInputStream(inputStream).use { zip ->
-            var entry = zip.nextEntry
-            while (entry != null) {
-                if (!entry.isDirectory) {
-                    entries[entry.name] = zip.readBytes()
+    private val restoreMutex = Mutex()
+
+    suspend fun importFromStream(inputStream: InputStream, imagesDir: File, scope: ImportScope = ImportScope()): ImportResult =
+        withContext(Dispatchers.IO) {
+            restoreMutex.withLock {
+                val files = RestoreFiles(imagesDir)
+                var undoSettings: (suspend () -> Unit)? = null
+                try {
+                    val bundle = files.unpack(inputStream, scope.includeDiet).bufferedReader().use {
+                        gson.fromJson(it, ExportBundle::class.java)
+                    } ?: throw IOException("Invalid data.json")
+                    txRunner.runInTransaction {
+                        val refs = files.apply(context, scope.skipDuplicateRecords)
+                        restoreRecords(bundle, imagesDir, scope, files, refs) {
+                            undoSettings = settingsRepo?.restoreCheckpoint()
+                        }
+                    }
+                } catch (error: Throwable) {
+                    withContext(NonCancellable) {
+                        files.rollback(error)
+                        runCatching { undoSettings?.invoke() }.onFailure(error::addSuppressed)
+                    }
+                    throw error
+                } finally {
+                    files.close()
                 }
-                entry = zip.nextEntry
             }
         }
 
-        val dataJson = entries["data.json"]?.toString(Charsets.UTF_8)
-            ?: throw IOException(LocaleHelper.tr(isZh, "ZIP 中未找到 data.json", "data.json not found in ZIP"))
+    // Match only pre-existing rows, once each. Equal rows within the backup are legitimate.
+    private class ExistingRows<T>(rows: List<T>) {
+        private val counts = rows.groupingBy { it }.eachCount().toMutableMap()
 
-        val bundle = gson.fromJson(dataJson, ExportBundle::class.java)
-            ?: throw IOException(LocaleHelper.tr(isZh, "data.json 解析为空", "data.json parsed as empty"))
+        fun consume(row: T): Boolean {
+            val count = counts[row] ?: return false
+            if (count == 1) counts.remove(row) else counts[row] = count - 1
+            return true
+        }
+    }
 
-        if (!imagesDir.exists()) imagesDir.mkdirs()
-        val canonicalImagesRoot = imagesDir.canonicalFile
+    private fun Meal.restoreKey() = copy(id = 0, isFavorite = false, isArchived = false)
 
-        var imgImported = 0
-        var imgSkipped = 0
-        var customRefImported = 0
+    private suspend fun restoreRecords(
+        bundle: ExportBundle, imagesDir: File, scope: ImportScope, files: RestoreFiles,
+        customRefImported: Int, checkpoint: suspend () -> Unit
+    ): ImportResult {
+        val existingMeals = mealRepo.getAll()
+        val existingByKey = existingMeals.associateBy { it.restoreKey() }.toMutableMap()
+        val mealIdMap = mutableMapOf<Long, Long>()
+        var mealsImported = 0
+        var mealsSkipped = 0
+        var intakesImported = 0
+        var recipesImported = 0
+        var tdImported = 0
+        var tdSkipped = 0
+
         if (scope.includeDiet) {
-            context?.let { ctx ->
-                entries["custom_food_ref.json"]?.toString(Charsets.UTF_8)?.let { customJson ->
-                    customRefImported = com.example.nutritracker.feature.meal.FoodReferenceDb.importCustomJson(
-                        ctx,
-                        customJson,
-                        merge = scope.skipDuplicateRecords
-                    )
+            for (em in bundle.meals) {
+                val source = runCatching { MealSource.valueOf(em.source) }.getOrDefault(MealSource.MANUAL)
+                val resolvedImg = em.localImagePath?.let { path ->
+                    val candidate = File(imagesDir, File(path).name)
+                    if (candidate.exists()) candidate.absolutePath else null
                 }
-                entries["personal_portions.json"]?.toString(Charsets.UTF_8)?.let { portionsJson ->
-                    com.example.nutritracker.feature.meal.PersonalPortions.importJson(
-                        ctx,
-                        portionsJson,
-                        merge = scope.skipDuplicateRecords
-                    )
+                val entity = Meal(
+                    id = 0,
+                    name = em.name,
+                    localImagePath = resolvedImg,
+                    source = source,
+                    energyKcal100 = em.energyKcal100,
+                    carbohydrates100 = em.carbohydrates100,
+                    fat100 = em.fat100,
+                    proteins100 = em.proteins100,
+                    sugars100 = em.sugars100,
+                    saturatedFat100 = em.saturatedFat100,
+                    fiber100 = em.fiber100,
+                    sodium100 = em.sodium100,
+                    cholesterol100 = em.cholesterol100,
+                    portionLabel = em.portionLabel,
+                    portionGrams = em.portionGrams,
+                    isFavorite = em.isFavorite,
+                    isArchived = em.isArchived,
+                    foodItemsJson = em.foodItemsJson
+                )
+                val key = entity.restoreKey()
+                val existing = existingByKey[key]
+                if (existing != null) {
+                    mealIdMap[em.id] = existing.id
+                    mealsSkipped++
+                    continue
                 }
-                entries["personal_barcodes.json"]?.toString(Charsets.UTF_8)?.let { barcodesJson ->
-                    com.example.nutritracker.feature.meal.PersonalBarcodes.importJson(
-                        ctx,
-                        barcodesJson,
-                        merge = scope.skipDuplicateRecords
-                    )
-                }
+                val newId = mealRepo.upsert(entity)
+                mealIdMap[em.id] = newId
+                existingByKey[key] = entity.copy(id = newId)
+                mealsImported++
             }
-        }
-        entries.filterKeys { it.startsWith("images/") }.forEach { (path, bytes) ->
-            val rawName = path.removePrefix("images/")
-            val safeName = File(rawName).name
-            if (safeName.isBlank() || safeName == "." || safeName == "..") return@forEach
-            val targetFile = File(imagesDir, safeName).canonicalFile
-            if (targetFile.parentFile != canonicalImagesRoot) {
-                return@forEach // Zip Slip protection
-            }
-            if (!targetFile.exists()) {
-                targetFile.writeBytes(bytes)
-                imgImported++
-            } else {
-                imgSkipped++
-            }
-        }
 
-        return txRunner.runInTransaction {
-            val existingMeals = mealRepo.getAll()
-            val existingByKey = existingMeals.associateBy { "${it.name}_${it.source.name}" }.toMutableMap()
-            val mealIdMap = mutableMapOf<Long, Long>()
-            var mealsImported = 0
-            var mealsSkipped = 0
-            var intakesImported = 0
-            var recipesImported = 0
-            var tdImported = 0
-            var tdSkipped = 0
+            val existingIntakeKeys = if (scope.skipDuplicateRecords) {
+                ExistingRows(intakeRepo.getAll().map { it.copy(id = 0) })
+            } else null
+            for (ei in bundle.intakes) {
+                val mappedMealId = mealIdMap[ei.mealId] ?: continue
+                val parsedDt = runCatching { LocalDateTime.parse(ei.dateTime) }.getOrElse { LocalDateTime.now() }
+                val type = runCatching { IntakeType.valueOf(ei.intakeType) }.getOrDefault(IntakeType.BREAKFAST)
+                val row = Intake(
+                    id = 0,
+                    mealId = mappedMealId,
+                    intakeType = type,
+                    amount = ei.amount,
+                    unit = ei.unit.ifBlank { "g" },
+                    dateTime = parsedDt
+                )
+                if (existingIntakeKeys?.consume(row) == true) continue
+                intakeRepo.upsert(row)
+                intakesImported++
+            }
 
-            if (scope.includeDiet) {
-                for (em in bundle.meals) {
-                    val source = runCatching { MealSource.valueOf(em.source) }.getOrDefault(MealSource.MANUAL)
-                    val key = "${em.name}_${source.name}"
-                    val existing = existingByKey[key]
-                    if (existing != null) {
-                        mealIdMap[em.id] = existing.id
-                        mealsSkipped++
-                        continue
-                    }
-                    val resolvedImg = em.localImagePath?.let { path ->
-                        val candidate = File(imagesDir, File(path).name)
-                        if (candidate.exists()) candidate.absolutePath else null
-                    }
-                    val entity = Meal(
+            // Import recipes & ingredients
+            val existingRecipeNames = recipeRepo.getAllRecipes().map { it.name }.toSet()
+            val ingredientsByRecipe = bundle.recipeIngredients.groupBy { it.recipeId }
+            for (er in bundle.recipes) {
+                if (er.name in existingRecipeNames) continue
+                val mappedIngredients = ingredientsByRecipe[er.id].orEmpty().mapNotNull { ri ->
+                    val newMealId = mealIdMap[ri.mealId] ?: return@mapNotNull null
+                    newMealId to ri.amountGrams
+                }
+                val createdAt = runCatching { LocalDateTime.parse(er.createdAt) }.getOrElse { LocalDateTime.now() }
+                recipeRepo.saveRecipe(
+                    Recipe(
                         id = 0,
-                        name = em.name,
-                        localImagePath = resolvedImg,
-                        source = source,
-                        energyKcal100 = em.energyKcal100,
-                        carbohydrates100 = em.carbohydrates100,
-                        fat100 = em.fat100,
-                        proteins100 = em.proteins100,
-                        sugars100 = em.sugars100,
-                        saturatedFat100 = em.saturatedFat100,
-                        fiber100 = em.fiber100,
-                        sodium100 = em.sodium100,
-                        cholesterol100 = em.cholesterol100,
-                        portionLabel = em.portionLabel,
-                        portionGrams = em.portionGrams,
-                        isFavorite = em.isFavorite,
-                        isArchived = em.isArchived,
-                        foodItemsJson = em.foodItemsJson
-                    )
-                    val newId = mealRepo.upsert(entity)
-                    mealIdMap[em.id] = newId
-                    existingByKey[key] = entity.copy(id = newId)
-                    mealsImported++
-                }
-
-                val existingIntakeKeys = if (scope.skipDuplicateRecords) {
-                    intakeRepo.getAll().map { "${it.mealId}_${it.intakeType.name}_${it.amount}_${it.dateTime}" }.toMutableSet()
-                } else mutableSetOf()
-                for (ei in bundle.intakes) {
-                    val mappedMealId = mealIdMap[ei.mealId] ?: continue
-                    val parsedDt = runCatching { LocalDateTime.parse(ei.dateTime) }.getOrElse { LocalDateTime.now() }
-                    val type = runCatching { IntakeType.valueOf(ei.intakeType) }.getOrDefault(IntakeType.BREAKFAST)
-                    val dupKey = "${mappedMealId}_${type.name}_${ei.amount}_${parsedDt}"
-                    if (scope.skipDuplicateRecords && dupKey in existingIntakeKeys) continue
-                    intakeRepo.upsert(
-                        Intake(
-                            id = 0,
-                            mealId = mappedMealId,
-                            intakeType = type,
-                            amount = ei.amount,
-                            unit = ei.unit.ifBlank { "g" },
-                            dateTime = parsedDt
-                        )
-                    )
-                    existingIntakeKeys.add(dupKey)
-                    intakesImported++
-                }
-
-                // Import recipes & ingredients
-                val existingRecipeNames = recipeRepo.getAllRecipes().map { it.name }.toSet()
-                val ingredientsByRecipe = bundle.recipeIngredients.groupBy { it.recipeId }
-                for (er in bundle.recipes) {
-                    if (er.name in existingRecipeNames) continue
-                    val mappedIngredients = ingredientsByRecipe[er.id].orEmpty().mapNotNull { ri ->
-                        val newMealId = mealIdMap[ri.mealId] ?: return@mapNotNull null
-                        newMealId to ri.amountGrams
-                    }
-                    val createdAt = runCatching { LocalDateTime.parse(er.createdAt) }.getOrElse { LocalDateTime.now() }
-                    recipeRepo.saveRecipe(
-                        Recipe(
-                            id = 0,
-                            name = er.name,
-                            description = er.description,
-                            defaultServings = er.defaultServings,
-                            createdAt = createdAt
-                        ),
-                        mappedIngredients
-                    )
-                    recipesImported++
-                }
-
-                for (etd in bundle.trackedDays) {
-                    val parsedDate = runCatching { LocalDate.parse(etd.date) }.getOrNull() ?: continue
-                    val existing = trackedDayRepo.getByDate(parsedDate)
-                    if (existing == null) {
-                        trackedDayRepo.upsert(
-                            TrackedDay(
-                                date = parsedDate,
-                                calorieGoal = etd.calorieGoal,
-                                caloriesTracked = etd.caloriesTracked,
-                                carbsGoal = etd.carbsGoal,
-                                carbsTracked = etd.carbsTracked,
-                                fatGoal = etd.fatGoal,
-                                fatTracked = etd.fatTracked,
-                                proteinGoal = etd.proteinGoal,
-                                proteinTracked = etd.proteinTracked
-                            )
-                        )
-                        tdImported++
-                    } else {
-                        tdSkipped++
-                    }
-                }
+                        name = er.name,
+                        description = er.description,
+                        defaultServings = er.defaultServings,
+                        createdAt = createdAt
+                    ),
+                    mappedIngredients
+                )
+                recipesImported++
             }
 
-            var actImported = 0
-            var wiImported = 0
-            if (scope.includeActivityAndWater) {
-                val existingActKeys = if (scope.skipDuplicateRecords) {
-                    activityRepo.getAll().map { "${it.name}_${it.durationMinutes}_${it.dateTime}" }.toMutableSet()
-                } else mutableSetOf()
-                for (ea in bundle.activities) {
-                    val parsedDt = runCatching { LocalDateTime.parse(ea.dateTime) }.getOrElse { LocalDateTime.now() }
-                    val dupKey = "${ea.name}_${ea.durationMinutes}_${parsedDt}"
-                    if (scope.skipDuplicateRecords && dupKey in existingActKeys) continue
-                    activityRepo.upsert(
-                        UserActivityEntity(
-                            id = 0,
-                            name = ea.name,
-                            mets = ea.mets,
-                            durationMinutes = ea.durationMinutes,
-                            burnedKcal = ea.burnedKcal,
-                            dateTime = parsedDt,
-                            isCustom = ea.isCustom,
-                            category = ea.category
+            for (etd in bundle.trackedDays) {
+                val parsedDate = runCatching { LocalDate.parse(etd.date) }.getOrNull() ?: continue
+                val existing = trackedDayRepo.getByDate(parsedDate)
+                if (existing == null) {
+                    trackedDayRepo.upsert(
+                        TrackedDay(
+                            date = parsedDate,
+                            calorieGoal = etd.calorieGoal,
+                            caloriesTracked = etd.caloriesTracked,
+                            carbsGoal = etd.carbsGoal,
+                            carbsTracked = etd.carbsTracked,
+                            fatGoal = etd.fatGoal,
+                            fatTracked = etd.fatTracked,
+                            proteinGoal = etd.proteinGoal,
+                            proteinTracked = etd.proteinTracked
                         )
                     )
-                    existingActKeys.add(dupKey)
-                    actImported++
-                }
-
-                val existingWaterKeys = if (scope.skipDuplicateRecords) {
-                    waterRepo.getAll().map { "${it.amountMl}_${it.dateTime}" }.toMutableSet()
-                } else mutableSetOf()
-                for (ewi in bundle.waterIntakes) {
-                    val parsedDt = runCatching { LocalDateTime.parse(ewi.dateTime) }.getOrElse { LocalDateTime.now() }
-                    val dupKey = "${ewi.amountMl}_${parsedDt}"
-                    if (scope.skipDuplicateRecords && dupKey in existingWaterKeys) continue
-                    waterRepo.upsert(
-                        WaterIntake(
-                            id = 0,
-                            amountMl = ewi.amountMl,
-                            dateTime = parsedDt
-                        )
-                    )
-                    existingWaterKeys.add(dupKey)
-                    wiImported++
+                    tdImported++
+                } else {
+                    tdSkipped++
                 }
             }
-
-            var wlImported = 0
-            var wlSkipped = 0
-            if (scope.includeUserAndWeights) {
-                for (ewl in bundle.weightLogs) {
-                    val parsedDate = runCatching { LocalDate.parse(ewl.date) }.getOrNull() ?: continue
-                    val existing = weightLogRepo.getByRange(parsedDate, parsedDate).firstOrNull()
-                    if (existing == null) {
-                        weightLogRepo.upsert(WeightLog(date = parsedDate, weightKg = ewl.weightKg))
-                        wlImported++
-                    } else {
-                        wlSkipped++
-                    }
-                }
-
-                bundle.user?.let { eu ->
-                    val birthday = runCatching { LocalDate.parse(eu.birthday) }.getOrElse { LocalDate.of(2000, 1, 1) }
-                    val user = User(
-                        id = 1,
-                        birthday = birthday,
-                        heightCm = eu.heightCm,
-                        weightKg = eu.weightKg,
-                        gender = runCatching { Gender.valueOf(eu.gender) }.getOrDefault(Gender.MALE),
-                        activityLevel = runCatching { ActivityLevel.valueOf(eu.activityLevel) }.getOrDefault(ActivityLevel.SEDENTARY),
-                        weightGoal = runCatching { WeightGoal.valueOf(eu.weightGoal) }.getOrDefault(WeightGoal.MAINTAIN),
-                        caloriesProfile = runCatching { CaloriesProfile.valueOf(eu.caloriesProfile) }.getOrDefault(CaloriesProfile.AVERAGED),
-                        weeklyWeightGoalKg = eu.weeklyWeightGoalKg,
-                        targetWeightKg = eu.targetWeightKg,
-                        caloriesTaperEnabled = eu.caloriesTaperEnabled,
-                        usesImperialUnits = eu.usesImperialUnits
-                    )
-                    userRepo.upsert(user)
-                }
-            }
-
-            val s = bundle.settings
-            if (scope.includeSettings && s != null && settingsRepo != null) {
-                s.dayBoundaryMinutes?.let { settingsRepo.setDayBoundaryMinutes(it) }
-                s.kcalAdjustment?.let { settingsRepo.setKcalAdjustment(it) }
-                s.carbPct?.let { settingsRepo.setCarbPct(it) }
-                s.fatPct?.let { settingsRepo.setFatPct(it) }
-                s.proteinPct?.let { settingsRepo.setProteinPct(it) }
-                s.waterGoalMl?.let { settingsRepo.setWaterGoalMl(it) }
-                s.waterQuickAmounts?.let { settingsRepo.setWaterQuickAmounts(it) }
-                s.onboardingDone?.let { settingsRepo.setOnboardingDone(it) }
-                s.themeMode?.let { tm ->
-                    runCatching { ThemeMode.valueOf(tm) }.getOrNull()?.let { settingsRepo.setThemeMode(it) }
-                }
-                s.dynamicColorEnabled?.let { settingsRepo.setDynamicColorEnabled(it) }
-                s.useKj?.let { settingsRepo.setUseKj(it) }
-                s.aiAutoConfirm?.let { settingsRepo.setAiAutoConfirm(it) }
-                s.appLanguage?.let { lang ->
-                    runCatching { AppLanguage.valueOf(lang) }.getOrNull()?.let { settingsRepo.setAppLanguage(it) }
-                }
-            }
-
-            ImportResult(
-                mealsImported = mealsImported,
-                mealsSkipped = mealsSkipped,
-                intakesImported = intakesImported,
-                recipesImported = recipesImported,
-                trackedDaysImported = tdImported,
-                trackedDaysSkipped = tdSkipped,
-                activitiesImported = actImported,
-                weightLogsImported = wlImported,
-                weightLogsSkipped = wlSkipped,
-                waterIntakesImported = wiImported,
-                userImported = scope.includeUserAndWeights && bundle.user != null,
-                settingsImported = scope.includeSettings && s != null,
-                imagesImported = imgImported,
-                imagesSkipped = imgSkipped,
-                customRefImported = customRefImported
-            )
         }
+
+        var actImported = 0
+        var wiImported = 0
+        if (scope.includeActivityAndWater) {
+            val existingActKeys = if (scope.skipDuplicateRecords) {
+                ExistingRows(activityRepo.getAll().map { it.copy(id = 0) })
+            } else null
+            for (ea in bundle.activities) {
+                val parsedDt = runCatching { LocalDateTime.parse(ea.dateTime) }.getOrElse { LocalDateTime.now() }
+                val row = UserActivityEntity(
+                    id = 0,
+                    name = ea.name,
+                    mets = ea.mets,
+                    durationMinutes = ea.durationMinutes,
+                    burnedKcal = ea.burnedKcal,
+                    dateTime = parsedDt,
+                    isCustom = ea.isCustom,
+                    category = ea.category
+                )
+                if (existingActKeys?.consume(row) == true) continue
+                activityRepo.upsert(row)
+                actImported++
+            }
+
+            val existingWaterKeys = if (scope.skipDuplicateRecords) {
+                ExistingRows(waterRepo.getAll().map { it.copy(id = 0) })
+            } else null
+            for (ewi in bundle.waterIntakes) {
+                val parsedDt = runCatching { LocalDateTime.parse(ewi.dateTime) }.getOrElse { LocalDateTime.now() }
+                val row = WaterIntake(
+                    id = 0,
+                    amountMl = ewi.amountMl,
+                    dateTime = parsedDt
+                )
+                if (existingWaterKeys?.consume(row) == true) continue
+                waterRepo.upsert(row)
+                wiImported++
+            }
+        }
+
+        var wlImported = 0
+        var wlSkipped = 0
+        if (scope.includeUserAndWeights) {
+            for (ewl in bundle.weightLogs) {
+                val parsedDate = runCatching { LocalDate.parse(ewl.date) }.getOrNull() ?: continue
+                val existing = weightLogRepo.getByRange(parsedDate, parsedDate).firstOrNull()
+                if (existing == null) {
+                    weightLogRepo.upsert(WeightLog(date = parsedDate, weightKg = ewl.weightKg))
+                    wlImported++
+                } else {
+                    wlSkipped++
+                }
+            }
+
+            bundle.user?.let { eu ->
+                val birthday = runCatching { LocalDate.parse(eu.birthday) }.getOrElse { LocalDate.of(2000, 1, 1) }
+                val user = User(
+                    id = 1,
+                    birthday = birthday,
+                    heightCm = eu.heightCm,
+                    weightKg = eu.weightKg,
+                    gender = runCatching { Gender.valueOf(eu.gender) }.getOrDefault(Gender.MALE),
+                    activityLevel = runCatching { ActivityLevel.valueOf(eu.activityLevel) }.getOrDefault(ActivityLevel.SEDENTARY),
+                    weightGoal = runCatching { WeightGoal.valueOf(eu.weightGoal) }.getOrDefault(WeightGoal.MAINTAIN),
+                    caloriesProfile = runCatching { CaloriesProfile.valueOf(eu.caloriesProfile) }.getOrDefault(CaloriesProfile.AVERAGED),
+                    weeklyWeightGoalKg = eu.weeklyWeightGoalKg,
+                    targetWeightKg = eu.targetWeightKg,
+                    caloriesTaperEnabled = eu.caloriesTaperEnabled,
+                    usesImperialUnits = eu.usesImperialUnits
+                )
+                userRepo.upsert(user)
+            }
+        }
+
+        val s = bundle.settings
+        if (scope.includeSettings && s != null && settingsRepo != null) {
+            checkpoint()
+            s.dayBoundaryMinutes?.let { settingsRepo.setDayBoundaryMinutes(it) }
+            s.kcalAdjustment?.let { settingsRepo.setKcalAdjustment(it) }
+            s.carbPct?.let { settingsRepo.setCarbPct(it) }
+            s.fatPct?.let { settingsRepo.setFatPct(it) }
+            s.proteinPct?.let { settingsRepo.setProteinPct(it) }
+            s.waterGoalMl?.let { settingsRepo.setWaterGoalMl(it) }
+            s.waterGoalAuto?.let { settingsRepo.setWaterGoalAuto(it) }
+            s.waterQuickAmounts?.let { settingsRepo.setWaterQuickAmounts(it) }
+            s.onboardingDone?.let { settingsRepo.setOnboardingDone(it) }
+            s.themeMode?.let { tm ->
+                runCatching { ThemeMode.valueOf(tm) }.getOrNull()?.let { settingsRepo.setThemeMode(it) }
+            }
+            s.dynamicColorEnabled?.let { settingsRepo.setDynamicColorEnabled(it) }
+            s.useKj?.let { settingsRepo.setUseKj(it) }
+            s.aiAutoConfirm?.let { settingsRepo.setAiAutoConfirm(it) }
+            s.appLanguage?.let { lang ->
+                runCatching { AppLanguage.valueOf(lang) }.getOrNull()?.let { settingsRepo.setAppLanguage(it) }
+            }
+        }
+
+        return ImportResult(
+            mealsImported = mealsImported,
+            mealsSkipped = mealsSkipped,
+            intakesImported = intakesImported,
+            recipesImported = recipesImported,
+            trackedDaysImported = tdImported,
+            trackedDaysSkipped = tdSkipped,
+            activitiesImported = actImported,
+            weightLogsImported = wlImported,
+            weightLogsSkipped = wlSkipped,
+            waterIntakesImported = wiImported,
+            userImported = scope.includeUserAndWeights && bundle.user != null,
+            settingsImported = scope.includeSettings && s != null,
+            imagesImported = files.imported,
+            imagesSkipped = files.skipped,
+            customRefImported = customRefImported
+        )
     }
 }

@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.nutritracker.data.dao.IntakeWithMeal
+import com.example.nutritracker.data.entity.IntakeType
 import com.example.nutritracker.data.entity.User
 import com.example.nutritracker.data.repository.*
 import com.example.nutritracker.feature.home.HomeViewModel
+import com.example.nutritracker.feature.meal.formatIntakeAmount
+import com.example.nutritracker.feature.meal.ingredientScale
+import com.example.nutritracker.feature.meal.parts
 import com.example.nutritracker.ui.components.DailyCaloriePoint
 import com.example.nutritracker.ui.components.WeightChartPoint
 import com.example.nutritracker.util.CalorieGoalCalc
@@ -33,10 +37,19 @@ import kotlin.math.roundToInt
 
 data class MealPhotoItem(
     val intakeId: Long,
+    val mealId: Long,
     val mealName: String,
+    val intakeType: IntakeType,
     val dateTime: LocalDateTime,
     val imagePath: String,
-    val kcal: Double
+    val amountG: Double,
+    val kcal: Double,
+    val carbsG: Double,
+    val fatG: Double,
+    val proteinG: Double,
+    val foodItemsJson: String? = null,
+    val amountLabel: String = "${amountG.roundToInt()} g",
+    val itemScale: Double = 1.0
 )
 
 data class AiReviewUiState(
@@ -174,12 +187,23 @@ class AnalyticsViewModel @Inject constructor(
                 .distinctBy { it.meal.localImagePath }
                 .take(24)
                 .map {
+                    val factor = it.intake.amount / 100.0
+                    val parts = it.meal.parts()
                     MealPhotoItem(
                         intakeId = it.intake.id,
+                        mealId = it.meal.id,
                         mealName = it.meal.name,
+                        intakeType = it.intake.intakeType,
                         dateTime = it.intake.dateTime,
                         imagePath = it.meal.localImagePath!!,
-                        kcal = it.meal.energyKcal100 * it.intake.amount / 100.0
+                        amountG = it.intake.amount,
+                        kcal = it.meal.energyKcal100 * factor,
+                        carbsG = it.meal.carbohydrates100 * factor,
+                        fatG = it.meal.fat100 * factor,
+                        proteinG = it.meal.proteins100 * factor,
+                        foodItemsJson = it.meal.foodItemsJson,
+                        amountLabel = it.meal.formatIntakeAmount(it.intake.amount, it.intake.unit),
+                        itemScale = it.meal.ingredientScale(it.intake.amount, parts)
                     )
                 }
 

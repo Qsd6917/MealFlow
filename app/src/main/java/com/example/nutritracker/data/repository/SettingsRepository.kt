@@ -11,6 +11,7 @@ import com.example.nutritracker.util.LocaleHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -21,6 +22,15 @@ class SettingsRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val cryptoManager: CryptoManager
 ) {
+    internal suspend fun restoreCheckpoint(): suspend () -> Unit {
+        val before = context.dataStore.data.first()
+        val language = LocaleHelper.getSavedLanguageSync(context)
+        return {
+            context.dataStore.updateData { before }
+            LocaleHelper.persistSync(context, language)
+        }
+    }
+
     private object Keys {
         val DAY_BOUNDARY_MINUTES = intPreferencesKey("day_boundary_minutes")
         val KCAL_ADJUSTMENT = doublePreferencesKey("kcal_adjustment")
@@ -28,6 +38,7 @@ class SettingsRepository @Inject constructor(
         val FAT_PCT = doublePreferencesKey("fat_pct")
         val PROTEIN_PCT = doublePreferencesKey("protein_pct")
         val WATER_GOAL_ML = intPreferencesKey("water_goal_ml")
+        val WATER_GOAL_AUTO = booleanPreferencesKey("water_goal_auto")
         val WATER_QUICK_AMOUNTS = stringPreferencesKey("water_quick_amounts")
         val AI_API_KEY_LEGACY = stringPreferencesKey("ai_api_key")
         val AI_API_KEY_ENC = stringPreferencesKey("ai_api_key_enc")
@@ -55,6 +66,7 @@ class SettingsRepository @Inject constructor(
     val fatPct: Flow<Double> = context.dataStore.data.map { it[Keys.FAT_PCT] ?: 0.25 }
     val proteinPct: Flow<Double> = context.dataStore.data.map { it[Keys.PROTEIN_PCT] ?: 0.15 }
     val waterGoalMl: Flow<Int> = context.dataStore.data.map { (it[Keys.WATER_GOAL_ML] ?: 2000).coerceAtLeast(100) }
+    val waterGoalAuto: Flow<Boolean> = context.dataStore.data.map { it[Keys.WATER_GOAL_AUTO] ?: true }
     val waterQuickAmounts: Flow<List<Int>> = context.dataStore.data.map { prefs ->
         parseQuickAmounts(prefs[Keys.WATER_QUICK_AMOUNTS])
     }
@@ -104,6 +116,9 @@ class SettingsRepository @Inject constructor(
     suspend fun setProteinPct(v: Double) = context.dataStore.edit { it[Keys.PROTEIN_PCT] = v }
     suspend fun setWaterGoalMl(v: Int) = context.dataStore.edit {
         it[Keys.WATER_GOAL_ML] = v.coerceIn(100, 20000)
+    }
+    suspend fun setWaterGoalAuto(enabled: Boolean) = context.dataStore.edit {
+        it[Keys.WATER_GOAL_AUTO] = enabled
     }
     suspend fun setWaterQuickAmounts(amounts: List<Int>) = context.dataStore.edit {
         val cleaned = amounts.filter { a -> a in 10..5000 }.distinct().take(5)

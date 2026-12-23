@@ -20,15 +20,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.nutritracker.data.entity.IntakeType
+import com.example.nutritracker.data.entity.Meal
+import com.example.nutritracker.data.entity.MealSource
 import com.example.nutritracker.data.entity.WaterIntake
 import com.example.nutritracker.feature.camera.AnalysisTask
 import com.example.nutritracker.feature.camera.NutritionResult
+import com.example.nutritracker.feature.meal.FoodReferenceDb
+import com.example.nutritracker.feature.meal.IngredientParser
+import kotlinx.coroutines.launch
 import com.example.nutritracker.ui.theme.Dimens
 import com.example.nutritracker.ui.theme.LocalUseDarkTheme
 import com.example.nutritracker.ui.theme.WaterColor
@@ -56,11 +62,14 @@ fun NumberPickerDialog(
     onDismiss: () -> Unit,
     onConfirm: (Double) -> Unit
 ) {
+    fun snapTenth(v: Double): Double =
+        ((v.coerceIn(range) * 10.0).roundToInt() / 10.0).coerceIn(range)
+
     fun snap(v: Double): Double {
         val clamped = v.coerceIn(range)
         if (step <= 0.0) return clamped
         val stepped = ((clamped - range.start) / step).roundToInt() * step + range.start
-        return ((stepped * 10.0).roundToInt() / 10.0).coerceIn(range)
+        return snapTenth(stepped)
     }
 
     var currentValue by remember { mutableStateOf(snap(initialValue)) }
@@ -113,21 +122,33 @@ fun NumberPickerDialog(
                     )
                 )
 
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf(-1.0, -0.5, -0.1, 0.1, 0.5, 1.0).forEach { delta ->
-                        FilledTonalButton(
-                            onClick = { currentValue = snap(currentValue + delta) },
-                            modifier = Modifier.width(46.dp),
-                            contentPadding = PaddingValues(0.dp)
+                    listOf(
+                        listOf(-1.0, -0.5, -0.1),
+                        listOf(1.0, 0.5, 0.1)
+                    ).forEach { rowDeltas ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = if (delta > 0) "+${String.format(Locale.US, "%.1f", delta)}"
-                                else String.format(Locale.US, "%.1f", delta),
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                            rowDeltas.forEach { delta ->
+                                FilledTonalButton(
+                                    onClick = { currentValue = snapTenth(currentValue + delta) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text(
+                                        text = if (delta > 0) "+${String.format(Locale.US, "%.1f", delta)}"
+                                        else String.format(Locale.US, "%.1f", delta),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -299,6 +320,8 @@ fun QuickAiTextLogDialog(
 fun AiResultReviewDialog(
     task: AnalysisTask,
     useKj: Boolean,
+    foodLibrary: List<Meal> = emptyList(),
+    onSaveCustomFood: (suspend (Meal) -> Result<Meal>)? = null,
     onDismiss: () -> Unit,
     onDiscard: () -> Unit,
     onConfirm: (
@@ -311,6 +334,11 @@ fun AiResultReviewDialog(
         thumbnailPath: String?
     ) -> Unit
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        FoodReferenceDb.load(context)
+    }
+
     val analysisResult = task.result ?: return
     val raw = analysisResult.nutritionResult
     val defaultMealLabel = tr("AI 识别食物", "AI Analyzed Meal")
@@ -324,16 +352,20 @@ fun AiResultReviewDialog(
     }
     var intakeType by remember(task.id) { mutableStateOf(task.intakeType) }
     var date by remember(task.id) { mutableStateOf(task.date) }
-    var multiplier by remember(task.id) { mutableDoubleStateOf(1.0) }
+    var multiplier by remember(task.id) { mutableDoubleStateOf(task.multiplier) }
     var items by remember(task.id) { mutableStateOf(raw.foodItems) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showFullScreenImage by remember { mutableStateOf(false) }
+    // null = closed, -1 = add new item, >= 0 = edit existing index
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
 
-    val baseKcal = if (items.isNotEmpty()) items.sumOf { it.calories } else raw.totalCalories
-    val baseWeight = if (items.isNotEmpty()) items.sumOf { it.weightG } else 100.0
-    val baseCarbs = if (items.isNotEmpty()) items.sumOf { it.carbs } else raw.totalCarbs
-    val baseFat = if (items.isNotEmpty()) items.sumOf { it.fat } else raw.totalFat
-    val baseProtein = if (items.isNotEmpty()) items.sumOf { it.protein } else raw.totalProtein
+    val hasAnyItems = items.isNotEmpty()
+    val useFallback = !hasAnyItems && raw.foodItems.isEmpty()
+    val baseKcal = if (hasAnyItems) items.sumOf { it.calories } else if (useFallback) raw.totalCalories else 0.0
+    val baseWeight = if (hasAnyItems) items.sumOf { it.weightG } else if (useFallback) 100.0 else 0.0
+    val baseCarbs = if (hasAnyItems) items.sumOf { it.carbs } else if (useFallback) raw.totalCarbs else 0.0
+    val baseFat = if (hasAnyItems) items.sumOf { it.fat } else if (useFallback) raw.totalFat else 0.0
+    val baseProtein = if (hasAnyItems) items.sumOf { it.protein } else if (useFallback) raw.totalProtein else 0.0
 
     val scaledKcal = baseKcal * multiplier
     val scaledWeight = baseWeight * multiplier
@@ -511,23 +543,51 @@ fun AiResultReviewDialog(
                     }
 
                     // Sub-items preview & editing
-                    if (items.isNotEmpty()) {
-                        item {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 text = tr(
-                                    "识别明细 (${items.size} 项，可删减或调整克重)",
-                                    "Detected Items (${items.size} — edit weights or remove)"
+                                    "识别明细 (${items.size} 项，点名称可纠错)",
+                                    "Detected Items (${items.size} — tap to edit)"
                                 ),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { editingIndex = -1 },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text(tr("添加", "Add"))
+                            }
+                        }
+                    }
+                    if (items.isEmpty()) {
+                        item {
+                            Text(
+                                text = tr(
+                                    "暂无明细，点击右上角「添加」手动补充食材。",
+                                    "No items yet. Tap Add to enter an ingredient."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 8.dp)
                             )
                         }
+                    } else {
                         itemsIndexed(items) { idx, item ->
                             ReviewSubItemRow(
                                 item = item,
                                 multiplier = multiplier,
                                 useKj = useKj,
+                                onEdit = { editingIndex = idx },
                                 onUpdateWeight = { newBaseWeight ->
                                     val safeNew = newBaseWeight.coerceAtLeast(1.0)
                                     val ratio = if (item.weightG > 0) safeNew / item.weightG else 1.0
@@ -550,11 +610,9 @@ fun AiResultReviewDialog(
                                     }
                                 },
                                 onRemove = {
-                                    if (items.size > 1) {
-                                        items = items.filterIndexed { i, _ -> i != idx }
-                                    }
+                                    items = items.filterIndexed { i, _ -> i != idx }
                                 },
-                                canRemove = items.size > 1
+                                canRemove = true
                             )
                         }
                     }
@@ -583,7 +641,7 @@ fun AiResultReviewDialog(
                                 analysisResult.thumbnailPath
                             )
                         },
-                        enabled = mealName.isNotBlank(),
+                        enabled = mealName.isNotBlank() && (items.isNotEmpty() || useFallback),
                         modifier = Modifier.weight(1.4f)
                     ) {
                         Icon(Icons.Filled.Check, null, Modifier.size(18.dp))
@@ -593,6 +651,25 @@ fun AiResultReviewDialog(
                 }
             }
         }
+    }
+
+    editingIndex?.let { idx ->
+        val initial = if (idx >= 0 && idx < items.size) items[idx] else null
+        ReviewItemEditDialog(
+            initialItem = initial,
+            useKj = useKj,
+            foodLibrary = foodLibrary,
+            onSaveCustomFood = onSaveCustomFood,
+            onDismiss = { editingIndex = null },
+            onSave = { updated ->
+                items = if (idx >= 0 && idx < items.size) {
+                    items.toMutableList().apply { set(idx, updated) }
+                } else {
+                    items + updated
+                }
+                editingIndex = null
+            }
+        )
     }
 
     if (showDatePicker) {
@@ -616,6 +693,7 @@ private fun ReviewSubItemRow(
     item: NutritionResult.FoodItem,
     multiplier: Double,
     useKj: Boolean,
+    onEdit: () -> Unit,
     onUpdateWeight: (Double) -> Unit,
     onRemove: () -> Unit,
     canRemove: Boolean
@@ -635,12 +713,29 @@ private fun ReviewSubItemRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = item.name,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(MaterialTheme.shapes.small)
+                    .clickable(onClick = onEdit)
+                    .padding(vertical = 2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = tr("修改食材", "Edit item"),
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
                 Text(
                     text = UnitCalc.formatEnergy(item.calories * multiplier, useKj),
                     style = MaterialTheme.typography.labelSmall,
@@ -670,6 +765,440 @@ private fun ReviewSubItemRow(
             }
         }
     }
+}
+
+private fun formatCompactDecimal(value: Double): String {
+    if (!value.isFinite()) return ""
+    val rounded = (value * 10.0).roundToInt() / 10.0
+    return if (kotlin.math.abs(rounded - rounded.roundToInt()) < 0.05) {
+        rounded.roundToInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", rounded)
+    }
+}
+
+@Composable
+private fun ReviewItemEditDialog(
+    initialItem: NutritionResult.FoodItem?,
+    useKj: Boolean,
+    foodLibrary: List<Meal>,
+    onSaveCustomFood: (suspend (Meal) -> Result<Meal>)?,
+    onDismiss: () -> Unit,
+    onSave: (NutritionResult.FoodItem) -> Unit
+) {
+    val isEdit = initialItem != null
+    val originalName = initialItem?.name?.trim().orEmpty()
+    val initBaseW = initialItem?.weightG?.takeIf { it > 0 } ?: 100.0
+    val initFactor = 100.0 / initBaseW
+
+    var name by remember(initialItem) { mutableStateOf(originalName) }
+    var weightText by remember(initialItem) {
+        mutableStateOf(if (isEdit) initBaseW.roundToInt().toString() else "100")
+    }
+    var kcal100Text by remember(initialItem) {
+        mutableStateOf(if (isEdit) formatCompactDecimal(initialItem.calories * initFactor) else "")
+    }
+    var protein100Text by remember(initialItem) {
+        mutableStateOf(if (isEdit) formatCompactDecimal(initialItem.protein * initFactor) else "")
+    }
+    var fat100Text by remember(initialItem) {
+        mutableStateOf(if (isEdit) formatCompactDecimal(initialItem.fat * initFactor) else "")
+    }
+    var carbs100Text by remember(initialItem) {
+        mutableStateOf(if (isEdit) formatCompactDecimal(initialItem.carbs * initFactor) else "")
+    }
+
+    var selectedMeal by remember(initialItem) { mutableStateOf<Meal?>(null) }
+    var selectedSource by remember(initialItem) { mutableStateOf<String?>(null) }
+    var manualOverridden by remember(initialItem) { mutableStateOf(false) }
+    var nameChanged by remember(initialItem) { mutableStateOf(false) }
+    var showManualFields by remember(initialItem) { mutableStateOf(!isEdit) }
+    var energyIsKj by remember(initialItem) { mutableStateOf(false) }
+    var saveToLibrary by remember(initialItem) { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+
+    val candidates = remember(name, foodLibrary) {
+        IngredientParser.searchFoodCandidates(name, foodLibrary, limit = 5)
+    }
+
+    fun applyMeal(meal: Meal, source: String, replaceName: Boolean) {
+        if (replaceName) name = meal.name
+        selectedMeal = meal
+        selectedSource = source
+        manualOverridden = false
+        energyIsKj = false
+        kcal100Text = formatCompactDecimal(meal.energyKcal100)
+        protein100Text = formatCompactDecimal(meal.proteins100)
+        fat100Text = formatCompactDecimal(meal.fat100)
+        carbs100Text = formatCompactDecimal(meal.carbohydrates100)
+        saveToLibrary = false
+        saveError = null
+    }
+
+    fun onNameChanged(raw: String) {
+        name = raw
+        saveError = null
+        val trimmed = raw.trim()
+        nameChanged = trimmed != originalName
+        if (trimmed.isEmpty()) {
+            selectedMeal = null
+            selectedSource = null
+            return
+        }
+        val (matched, source) = IngredientParser.resolveFood(trimmed, foodLibrary)
+        if (matched != null && source != null) {
+            applyMeal(matched, source, replaceName = false)
+        } else {
+            selectedMeal = null
+            selectedSource = null
+            if (nameChanged || !isEdit) {
+                kcal100Text = ""
+                protein100Text = ""
+                fat100Text = ""
+                carbs100Text = ""
+                showManualFields = true
+                saveToLibrary = onSaveCustomFood != null
+            }
+        }
+    }
+
+    val weightG = weightText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    val rawEnergy100 = kcal100Text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+    val kcal100 = rawEnergy100?.let { if (energyIsKj) UnitCalc.kjToKcal(it) else it }
+    val protein100 = protein100Text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val fat100 = fat100Text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val carbs100 = carbs100Text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+    val canSave = name.trim().isNotEmpty() && weightG != null && kcal100 != null && !saving
+    val previewKcal = if (weightG != null && kcal100 != null) kcal100 * weightG / 100.0 else null
+    val saveFailText = tr("保存到食物库失败，请重试", "Failed to save to library")
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = {
+            Text(
+                if (isEdit) tr("修改识别项", "Edit Item") else tr("添加食材", "Add Ingredient"),
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = ::onNameChanged,
+                    label = { Text(tr("食材名称", "Ingredient name")) },
+                    placeholder = {
+                        Text(
+                            text = tr("如：娃娃菜、鸡胸肉", "e.g., baby cabbage"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    singleLine = true,
+                    trailingIcon = {
+                        if (name.isNotEmpty()) {
+                            IconButton(onClick = { onNameChanged("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = tr("清空", "Clear"), modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // Match status hint
+                val trimmedName = name.trim()
+                if (selectedMeal != null && selectedSource != null) {
+                    Text(
+                        text = tr(
+                            "已引用「${selectedMeal!!.name}」($selectedSource) · ${formatCompactDecimal(selectedMeal!!.energyKcal100)} kcal/100g",
+                            "Matched ${selectedMeal!!.name} ($selectedSource) · ${formatCompactDecimal(selectedMeal!!.energyKcal100)} kcal/100g"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else if (trimmedName.isNotEmpty() && (nameChanged || !isEdit)) {
+                    Text(
+                        text = tr(
+                            "食物库未找到「$trimmedName」，请点选候选或手动填写热量并建立",
+                            "\"$trimmedName\" not found. Pick a match or enter calories manually."
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+
+                // Candidate list from personal + reference + offline pantry
+                if (candidates.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = tr("食物库匹配候选", "Matches from Food Library"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        candidates.forEach { (meal, source) ->
+                            val isSelected = selectedMeal?.name == meal.name
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { applyMeal(meal, source, replaceName = true) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = meal.name,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "$source · 碳${formatCompactDecimal(meal.carbohydrates100)} 脂${formatCompactDecimal(meal.fat100)} 蛋${formatCompactDecimal(meal.proteins100)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = "${formatCompactDecimal(meal.energyKcal100)} kcal/100g",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = weightText,
+                    onValueChange = { weightText = it },
+                    label = { Text(tr("重量（克）", "Weight (g)")) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                TextButton(
+                    onClick = { showManualFields = !showManualFields },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        if (showManualFields) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        tr("手动填写 / 调整每100g营养值", "Manual nutrition per 100g"),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+
+                if (showManualFields) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = kcal100Text,
+                            onValueChange = {
+                                kcal100Text = it
+                                manualOverridden = true
+                                if (selectedSource != "个人食物库" && onSaveCustomFood != null) {
+                                    saveToLibrary = true
+                                }
+                            },
+                            label = {
+                                Text(
+                                    if (energyIsKj) tr("每100g热量 (kJ)", "Energy /100g (kJ)")
+                                    else tr("每100g热量 (kcal)", "Calories /100g (kcal)")
+                                )
+                            },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = energyIsKj,
+                            onClick = {
+                                val nextKj = !energyIsKj
+                                val v = kcal100Text.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
+                                if (v != null) {
+                                    kcal100Text = formatCompactDecimal(
+                                        if (nextKj) UnitCalc.kcalToKj(v) else UnitCalc.kjToKcal(v)
+                                    )
+                                }
+                                energyIsKj = nextKj
+                            },
+                            label = { Text(if (energyIsKj) tr("改千卡", "kcal") else tr("改千焦", "kJ")) }
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = carbs100Text,
+                            onValueChange = { carbs100Text = it; manualOverridden = true },
+                            label = { Text(tr("碳水g", "Carbs")) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = fat100Text,
+                            onValueChange = { fat100Text = it; manualOverridden = true },
+                            label = { Text(tr("脂肪g", "Fat")) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = protein100Text,
+                            onValueChange = { protein100Text = it; manualOverridden = true },
+                            label = { Text(tr("蛋白g", "Protein")) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                if (onSaveCustomFood != null && (manualOverridden || (selectedMeal == null && (nameChanged || !isEdit)))) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { saveToLibrary = !saveToLibrary },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = saveToLibrary,
+                            onCheckedChange = { saveToLibrary = it }
+                        )
+                        Text(
+                            text = tr("同时建立到个人食物库（下次自动引用）", "Save to personal food library"),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                if (previewKcal != null && weightG != null) {
+                    Text(
+                        text = tr(
+                            "本项折算：${weightG.roundToInt()}g ≈ ${UnitCalc.formatEnergy(previewKcal, useKj)}",
+                            "Item total: ${weightG.roundToInt()}g ≈ ${UnitCalc.formatEnergy(previewKcal, useKj)}"
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                saveError?.let {
+                    Text(
+                        text = it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !saving) {
+                Text(tr("取消", "Cancel"))
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = canSave,
+                onClick = {
+                    val trimmed = name.trim()
+                    val safeWeight = weightG ?: return@Button
+                    val safeKcal100 = kcal100 ?: return@Button
+                    val factor = safeWeight / 100.0
+                    val chosen = selectedMeal
+                    val resultItem = if (chosen != null && !manualOverridden) {
+                        IngredientParser.foodItemFromMeal(chosen, safeWeight, dish = initialItem?.dish)
+                    } else if (!nameChanged && !manualOverridden && initialItem != null) {
+                        val ratio = if (initialItem.weightG > 0) safeWeight / initialItem.weightG else 1.0
+                        initialItem.copy(
+                            name = trimmed,
+                            weightG = safeWeight,
+                            calories = initialItem.calories * ratio,
+                            protein = initialItem.protein * ratio,
+                            fat = initialItem.fat * ratio,
+                            carbs = initialItem.carbs * ratio,
+                            fiberG = initialItem.fiberG?.times(ratio),
+                            sugarsG = initialItem.sugarsG?.times(ratio),
+                            saturatedFatG = initialItem.saturatedFatG?.times(ratio),
+                            sodiumMg = initialItem.sodiumMg?.times(ratio),
+                            cholesterolMg = initialItem.cholesterolMg?.times(ratio)
+                        )
+                    } else {
+                        NutritionResult.FoodItem(
+                            name = trimmed,
+                            weightG = safeWeight,
+                            calories = safeKcal100 * factor,
+                            protein = protein100 * factor,
+                            fat = fat100 * factor,
+                            carbs = carbs100 * factor,
+                            dish = initialItem?.dish
+                        )
+                    }
+
+                    val shouldSaveToLib = saveToLibrary && onSaveCustomFood != null &&
+                        (manualOverridden || (chosen == null && (nameChanged || !isEdit)))
+                    if (shouldSaveToLib) {
+                        saving = true
+                        saveError = null
+                        val newMeal = Meal(
+                            name = trimmed,
+                            source = MealSource.CUSTOM,
+                            energyKcal100 = safeKcal100,
+                            carbohydrates100 = carbs100,
+                            fat100 = fat100,
+                            proteins100 = protein100
+                        )
+                        scope.launch {
+                            val saved = onSaveCustomFood.invoke(newMeal)
+                            saving = false
+                            if (saved.isSuccess) {
+                                onSave(resultItem)
+                            } else {
+                                saveError = saveFailText
+                            }
+                        }
+                    } else {
+                        onSave(resultItem)
+                    }
+                }
+            ) {
+                Text(
+                    if (saving) tr("保存中…", "Saving…")
+                    else if (isEdit) tr("应用修改", "Apply")
+                    else tr("添加", "Add")
+                )
+            }
+        }
+    )
 }
 
 /**

@@ -38,6 +38,21 @@ class ActivityViewModel @Inject constructor(
     val useKj: StateFlow<Boolean> = settingsRepo.useKj
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    private val _recentActivities = MutableStateFlow<List<com.example.nutritracker.data.entity.PhysicalActivity>>(emptyList())
+    val recentActivities: StateFlow<List<com.example.nutritracker.data.entity.PhysicalActivity>> = _recentActivities.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val recentNames = activityRepo.getRecent(30)
+                .map { it.name }
+                .distinct()
+            val matched = recentNames.mapNotNull { n ->
+                com.example.nutritracker.data.entity.PhysicalActivityDatabase.findByName(n)
+            }.distinctBy { it.code }.take(8)
+            _recentActivities.value = matched
+        }
+    }
+
     fun addActivity(name: String, mets: Double, duration: Double, burnedKcal: Double, category: String? = null) {
         if (duration <= 0.0 || burnedKcal <= 0.0) return
         viewModelScope.launch {

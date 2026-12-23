@@ -75,8 +75,10 @@ interface MealDao {
     @Delete
     suspend fun delete(meal: Meal)
 
-    @Query("DELETE FROM meals WHERE id = :id")
-    suspend fun deleteById(id: Long)
+    @Query("""DELETE FROM meals WHERE id = :id
+        AND NOT EXISTS (SELECT 1 FROM intakes WHERE mealId = :id)
+        AND NOT EXISTS (SELECT 1 FROM recipe_ingredients WHERE mealId = :id)""")
+    suspend fun deleteIfUnused(id: Long): Int
 }
 
 // ── Intake DAO ───────────────────────────────────────────────────────────────

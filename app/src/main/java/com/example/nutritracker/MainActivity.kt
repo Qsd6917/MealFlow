@@ -376,7 +376,17 @@ fun MainScaffold(rootNav: NavHostController, rootVm: RootViewModel) {
             composable(Screen.Analytics.route) {
                 AnalyticsScreen(
                     onNavigateToWeightHistory = { rootNav.navigate(Screen.WeightHistory.route) },
-                    onNavigateToSources = { rootNav.navigate(Screen.Sources.route) }
+                    onNavigateToSources = { rootNav.navigate(Screen.Sources.route) },
+                    onNavigateToEdit = { intakeId, mealId, typeId, dateEpoch ->
+                        rootNav.navigate(Screen.MealEdit.createRoute(intakeId, mealId, typeId, dateEpoch))
+                    },
+                    onNavigateToDate = { dateEpoch ->
+                        tabNav.navigate(Screen.Diary.route) { launchSingleTop = true }
+                        runCatching {
+                            tabNav.getBackStackEntry(Screen.Diary.route)
+                                .savedStateHandle["diary_date_epoch"] = dateEpoch
+                        }
+                    }
                 )
             }
             composable(Screen.Profile.route) {

@@ -29,6 +29,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.nutritracker.data.dao.IntakeWithMeal
 import com.example.nutritracker.data.entity.IntakeType
+import com.example.nutritracker.feature.meal.formatIntakeAmount
 import com.example.nutritracker.ui.components.*
 import com.example.nutritracker.ui.theme.*
 import com.example.nutritracker.util.LocalIsChinese
@@ -479,7 +480,7 @@ private fun DiaryIntakeCard(
             },
             supportingContent = {
                 Text(
-                    text = "${intake.amount.roundToInt()}g · ${UnitCalc.formatEnergy(kcal, useKj)}",
+                    text = "${meal.formatIntakeAmount(intake.amount, intake.unit)} · ${UnitCalc.formatEnergy(kcal, useKj)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

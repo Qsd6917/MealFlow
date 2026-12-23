@@ -1,9 +1,11 @@
 package com.example.nutritracker.feature.activity
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -17,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,9 +38,11 @@ fun AddActivityScreen(
 ) {
     val user by vm.user.collectAsStateWithLifecycle()
     val useKj by vm.useKj.collectAsStateWithLifecycle()
+    val recentActivities by vm.recentActivities.collectAsStateWithLifecycle()
     val isZh = LocalIsChinese.current
     var selectedActivity by remember { mutableStateOf<PhysicalActivity?>(null) }
     var lastSelectedActivity by remember { mutableStateOf<PhysicalActivity?>(null) }
+    var selectedCategory by remember { mutableStateOf<ActivityCategory?>(null) }
     var durationStr by remember { mutableStateOf("30") }
     var searchQuery by remember { mutableStateOf("") }
     var showCustomDialog by remember { mutableStateOf(false) }
@@ -46,11 +51,32 @@ fun AddActivityScreen(
         if (selectedActivity != null) lastSelectedActivity = selectedActivity
     }
 
-    val activities = remember(searchQuery) {
-        PhysicalActivityDatabase.searchActivities(searchQuery)
+    val allActivities = remember { PhysicalActivityDatabase.getAllActivities() }
+    val categoryCounts = remember(allActivities) {
+        allActivities.groupingBy { it.category }.eachCount()
+    }
+    val activities = remember(searchQuery, selectedCategory) {
+        val base = PhysicalActivityDatabase.searchActivities(searchQuery)
+        val cat = selectedCategory
+        if (cat == null) base else base.filter { it.category == cat }
     }
     val grouped = remember(activities) {
         activities.groupBy { it.category }
+    }
+
+    val handleBack: () -> Unit = {
+        when {
+            selectedActivity != null -> selectedActivity = null
+            searchQuery.isNotEmpty() -> searchQuery = ""
+            selectedCategory != null -> selectedCategory = null
+            else -> onBack()
+        }
+    }
+
+    androidx.activity.compose.BackHandler(
+        enabled = selectedActivity != null || searchQuery.isNotEmpty() || selectedCategory != null
+    ) {
+        handleBack()
     }
 
     Scaffold(
@@ -65,7 +91,7 @@ fun AddActivityScreen(
                     )
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = handleBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = tr("返回", "Back"),
@@ -99,7 +125,13 @@ fun AddActivityScreen(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = { Text(tr("搜索运动...", "Search activities...")) },
+                placeholder = {
+                    Text(
+                        text = tr("搜索运动（名称/别名）", "Search activities..."),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotEmpty()) {
@@ -111,6 +143,55 @@ fun AddActivityScreen(
                 singleLine = true,
                 shape = MaterialTheme.shapes.large
             )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Category filter chips
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = { Text(tr("全部 (${allActivities.size})", "All (${allActivities.size})")) }
+                )
+                ActivityCategory.entries.forEach { cat ->
+                    val count = categoryCounts[cat] ?: 0
+                    if (count > 0) {
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                            label = { Text("${cat.label(isZh)} ($count)") }
+                        )
+                    }
+                }
+            }
+
+            if (recentActivities.isNotEmpty() && searchQuery.isBlank() && selectedCategory == null) {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = tr("最近：", "Recent:"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    recentActivities.forEach { act ->
+                        AssistChip(
+                            onClick = { selectedActivity = act },
+                            label = { Text(act.displayName(isZh)) }
+                        )
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(Dimens.CardSpacing))
 
@@ -139,7 +220,7 @@ fun AddActivityScreen(
 
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = 28.dp)
             ) {
                 var globalIdx = 0
                 grouped.forEach { (category, categoryActivities) ->
@@ -311,6 +392,7 @@ private fun ActivityListItem(
                 when (activity.category) {
                     ActivityCategory.BICYCLING -> Icons.AutoMirrored.Filled.DirectionsBike
                     ActivityCategory.CONDITIONING -> Icons.Filled.FitnessCenter
+                    ActivityCategory.DANCE -> Icons.Filled.MusicNote
                     ActivityCategory.RUNNING -> Icons.AutoMirrored.Filled.DirectionsRun
                     ActivityCategory.SPORT -> Icons.Filled.Sports
                     ActivityCategory.WALKING -> Icons.AutoMirrored.Filled.DirectionsWalk
