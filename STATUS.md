@@ -4,6 +4,19 @@
 
 ## 已确认
 
+- 2026-12-23 **真机交互复测与 Issue 验收关闭（#2–#10 已关闭，#1 待前台空闲补测）**：
+  - 在小米真机以只读/草稿态逐项核验（零个人记录写入、零真实 AI API 调用）：
+    - **#2** 首页早餐编辑页确认「同步更新到食物库」默认关闭、自动换算与 `kcal/kJ` 切换控件正常（未保存）；配合 `MealFlowRegressionTest` 内存 Room 回归测试已关闭。
+    - **#3** 清单「试用示例 + 仅本地」预览、`内酯豆腐` `kJ↔kcal` 与 `每百单位↔整份` 换算、删展开项不误展开下一项、返回保留原文、复用「三鲜汤」`50%` 折半（`211.5 千卡`）、成品重 `500` 与 `501%` 越界提示及确认按钮禁用全部实测通过，已关闭。
+    - **#4** 参考库单行占位符与简体分类标签（`私家菜`/`鱼贝类`/`肉类` 等）核验通过，已关闭。
+    - **#5** 清单空白态动态复用列表展示 4 道历史菜品并可正常还原，已关闭。
+    - **#6** 设置页（自动推荐）、首页与日记页饮水目标三端一致（`2450ml`），已关闭。
+    - **#7** 添加活动页共 `190` 条 / 8 分类（含 `舞蹈与操课 (14)`、`冰雪与休闲 (23)`）核验通过，已关闭。
+    - **#8** 添加活动（收起详情卡→清分类→退回首页并保持「饮水与运动」展开）、食物库参考库（收起输入法→清分类→退出）、清单预览返回保留原文全部通过，已关闭。
+    - **#9** 趋势页「餐食相册 (2)」实测 2 张真实餐食照片详情卡片、三大营养素占比、食材明细与左右滑动切换，已关闭。
+    - **#10** 设置 AI 弹窗（192px 单行）、活动页、参考库与记一餐「常用」页单行占位符核验通过，已关闭。
+  - **#1** 已补充真机 Compose UI 测试 `UiDialogVerificationTest.kt` 且 `:app:assembleDebugAndroidTest` 编译通过；因执行时手机前台切换至其他应用未继续抢占屏幕，已停止测试并卸载 `dev.qdy.mealdiary.test`，保持 #1 为 OPEN 待空闲补测。
+
 - 2026-12-23 **#3 记餐页与组合菜品换算、复用与展示修复**：
   - 统一 `DishSnapshot` 份量辅助（`isVirtualWholePortion` / `formatIntakeAmount`）：记餐页 `MealIntakeCard`、日记页 `DiaryIntakeCard`、趋势相册 `MealPhotoItem`/`MealPhotoDetailDialog` 及 `RecentIntakesRow` 复用统一口径，虚拟整份显示百分比、液体正确保留 `ml`，展开食材明细按 `ingredientScale` 等比折算并隐藏 `0g` 未计项的克重/热量。
   - 清单草稿换算与复用修复：`IngredientDraft.toggleWhole()` 互转每百单位/整份并守恒总热量；`AddMealViewModel.draftsFromDish()` 复用历史菜品时恢复成品重量、按真实克重保留微量营养素并转为每百单位以支持改克重自动联动、还原 `0g` 未计项名称与提示（单测捕获并修复链式 `substringAfter` 清空提示的 bug）；AI 估算项同样保留微量营养素并按 `per100` 联动；`saveDraft` 事务内补写 `TrackedDay` 目标快照；`RecentIntake` 携带并回传 `unit`。
@@ -27,7 +40,7 @@
   - **#8 分层返回逻辑修复**：`AddActivityScreen`（取消选中 → 清空搜索 → 清除分类 → 退出）、`HomeScreen`（`expanded` 改用 `rememberSaveable`）、`FoodLibraryScreen`（清空搜索 → 清除参考库分类 → 退出）、`AddMealScreen`（预览回原文 → 清搜索 → 退出），系统返回与左上角箭头保持一致。
   - **#9 餐食相册详情卡片**：扩展 `MealPhotoItem` 字段，新增 `MealPhotoDetailDialog`（`HorizontalPager` 左右滑动切换、点击放大、热量与三大营养素占比条、`foodItemsJson` 食材明细等比折算、「查看当天」与「编辑记录」跳转）。
   - **#10 全量单行占位符与底部留白审查**：扫描全仓库所有 `placeholder =` 与 `LazyColumn` `contentPadding`，统一为 `AddActivityScreen`、`AddMealScreen`、`CommonDialogs`、`SettingsScreen`、`FoodLibraryScreen` 所有单行输入占位符补上 `maxLines = 1, overflow = TextOverflow.Ellipsis`（精简过长搜索提示语），并补齐 `AddMealScreen` 搜索列表底部 `28.dp` 留白。
-  - **验证区分**：`./dev.ps1 build` 构建成功，**59 项单元测试全部通过**（含新增动态排序、饮水目标计算、150+ 运动库编码与别名检索测试）；已通过 `adb install -r` 覆盖安装 `MealFlow_v1.5.0_c8_debug_20261220.apk` 到小米真机并启动前台。待用户在真机交互复测确认后关闭 #1、#2、#4–#10。
+  - **验证区分**：`./dev.ps1 build` 构建成功，**59 项单元测试全部通过**（含新增动态排序、饮水目标计算、150+ 运动库编码与别名检索测试）；已通过 `adb install -r` 覆盖安装 `MealFlow_v1.5.0_c8_debug_20261220.apk` 到小米真机并启动前台。
 
 - 06-B2 已替换首页、启动图标和中英文 README，53 项单元测试通过。小米真机覆盖安装后已目视核对桌面和首页。单色主题未实测。
 
