@@ -2,8 +2,11 @@ package com.example.nutritracker.feature.camera
 
 import android.content.Context
 import android.net.Uri
+import com.example.nutritracker.data.entity.Meal
+import com.example.nutritracker.data.entity.MealSource
 import com.example.nutritracker.util.ImageUtils
 import com.example.nutritracker.util.LocaleHelper
+import com.example.nutritracker.util.UnitCalc
 import com.google.gson.Gson
 import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
@@ -53,6 +56,82 @@ data class NutritionResult(
         @SerializedName("cholesterol_mg") val cholesterolMg: Double? = null,
         @SerializedName("dish") val dish: String? = null
     ) : java.io.Serializable
+}
+
+data class NutritionLabelAiResult(
+    @SerializedName("name") val name: String = "",
+    @SerializedName("basis_grams") val basisGrams: Double = 100.0,
+    @SerializedName("basis_unit") val basisUnit: String = "g",
+    @SerializedName("energy_value") val energyValue: Double? = null,
+    @SerializedName("energy_unit") val energyUnit: String = "kJ",
+    @SerializedName("protein_g") val proteinG: Double = 0.0,
+    @SerializedName("fat_g") val fatG: Double = 0.0,
+    @SerializedName("carbs_g") val carbsG: Double = 0.0,
+    @SerializedName("saturated_fat_g") val saturatedFatG: Double? = null,
+    @SerializedName("sugars_g") val sugarsG: Double? = null,
+    @SerializedName("fiber_g") val fiberG: Double? = null,
+    @SerializedName("sodium_mg") val sodiumMg: Double? = null,
+    @SerializedName("raw_text") val rawText: String = ""
+) {
+    val isPerMl: Boolean
+        get() = basisUnit.trim().lowercase(Locale.ROOT) in setOf("ml", "毫升")
+
+    fun toCanonicalLabelText(): String {
+        val safeBasis = if (basisGrams.isFinite() && basisGrams > 0.0) basisGrams else 100.0
+        val basisStr = if (safeBasis == safeBasis.toLong().toDouble()) safeBasis.toLong().toString() else String.format(Locale.US, "%.1f", safeBasis)
+        val unitLabel = if (isPerMl) "毫升" else "克"
+        return buildString {
+            appendLine("每${basisStr}${unitLabel}")
+            energyValue?.takeIf { it.isFinite() && it >= 0.0 }?.let { ev ->
+                val eUnit = if (energyUnit.trim().lowercase(Locale.ROOT) in setOf("kcal", "千卡", "大卡")) "千卡" else "千焦"
+                appendLine("能量 ${formatNum(ev)}$eUnit")
+            }
+            appendLine("蛋白质 ${formatNum(proteinG.coerceAtLeast(0.0))}克")
+            appendLine("脂肪 ${formatNum(fatG.coerceAtLeast(0.0))}克")
+            saturatedFatG?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                appendLine("饱和脂肪 ${formatNum(it)}克")
+            }
+            appendLine("碳水化合物 ${formatNum(carbsG.coerceAtLeast(0.0))}克")
+            sugarsG?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                appendLine("糖 ${formatNum(it)}克")
+            }
+            fiberG?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                appendLine("膳食纤维 ${formatNum(it)}克")
+            }
+            sodiumMg?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                appendLine("钠 ${formatNum(it)}毫克")
+            }
+        }.trim()
+    }
+
+    fun toMealPer100(fallbackName: String = ""): Meal? {
+        val safeBasis = if (basisGrams.isFinite() && basisGrams > 0.0) basisGrams else 100.0
+        val scale = 100.0 / safeBasis
+        val kcalBasis = when {
+            energyValue != null && energyValue.isFinite() && energyValue >= 0.0 -> {
+                if (energyUnit.trim().lowercase(Locale.ROOT) in setOf("kcal", "千卡", "大卡")) energyValue
+                else UnitCalc.kjToKcal(energyValue)
+            }
+            proteinG > 0.0 || fatG > 0.0 || carbsG > 0.0 -> proteinG * 4.0 + carbsG * 4.0 + fatG * 9.0
+            else -> return null
+        }
+        val finalName = fallbackName.trim().ifEmpty { name.trim() }.ifEmpty { "包装食品" }
+        return Meal(
+            name = finalName,
+            source = MealSource.MANUAL,
+            energyKcal100 = Math.round(kcalBasis * scale * 10.0) / 10.0,
+            proteins100 = proteinG.coerceAtLeast(0.0) * scale,
+            fat100 = fatG.coerceAtLeast(0.0) * scale,
+            carbohydrates100 = carbsG.coerceAtLeast(0.0) * scale,
+            saturatedFat100 = saturatedFatG?.takeIf { it >= 0.0 }?.times(scale),
+            sugars100 = sugarsG?.takeIf { it >= 0.0 }?.times(scale),
+            fiber100 = fiberG?.takeIf { it >= 0.0 }?.times(scale),
+            sodium100 = sodiumMg?.takeIf { it >= 0.0 }?.times(scale)
+        )
+    }
+
+    private fun formatNum(v: Double): String =
+        if (v == v.toLong().toDouble()) v.toLong().toString() else String.format(Locale.US, "%.1f", v)
 }
 
 class AiFoodAnalyzer(
@@ -110,6 +189,98 @@ class AiFoodAnalyzer(
                         "图片分析失败，请稍后重试！",
                         "Image analysis failed. Please retry later."
                     )
+                )
+            )
+        }
+    }
+
+    suspend fun analyzeNutritionLabel(
+        context: Context,
+        imageUri: Uri
+    ): Result<NutritionLabelAiResult> = withContext(Dispatchers.IO) {
+        try {
+            val cleanBaseUrl = baseUrl.trim().trimEnd('/')
+            if (cleanBaseUrl.isBlank() || model.isBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException(
+                        LocaleHelper.tr(
+                            isZh,
+                            "请先在「设置」中配置 AI 接口与模型",
+                            "Please configure AI API and model in Settings first."
+                        )
+                    )
+                )
+            }
+            val base64 = ImageUtils.uriToCompressedBase64(context, imageUri, maxDim = 1440, quality = 88)
+            val prompt = """
+                请从这张包装食品营养成分表照片中准确提取数值，只返回严格 JSON 对象（不要 markdown 代码块或多余解释）：
+                {
+                  "name": "商品名称（看不到留空）",
+                  "basis_grams": 100,
+                  "basis_unit": "g",
+                  "energy_value": 223,
+                  "energy_unit": "kJ",
+                  "protein_g": 0.0,
+                  "fat_g": 0.0,
+                  "carbs_g": 0.0,
+                  "saturated_fat_g": null,
+                  "sugars_g": null,
+                  "fiber_g": null,
+                  "sodium_mg": null,
+                  "raw_text": "识别到的主要原文行"
+                }
+                规则：
+                1. basis_unit 为 "g" 或 "ml"；如为“每份 30g”则 basis_grams=30, basis_unit="g"。
+                2. energy_unit 保留原表单位 "kJ" 或 "kcal"，不要自行换算。
+                3. 钠若是克请换算成毫克；未出现的选填项填 null。
+            """.trimIndent()
+            val payload = mapOf(
+                "model" to model,
+                "messages" to listOf(
+                    mapOf(
+                        "role" to "user",
+                        "content" to listOf(
+                            mapOf("type" to "text", "text" to prompt),
+                            mapOf(
+                                "type" to "image_url",
+                                "image_url" to mapOf("url" to "data:image/jpeg;base64,$base64")
+                            )
+                        )
+                    )
+                ),
+                "max_tokens" to 800
+            )
+            val request = Request.Builder()
+                .url("$cleanBaseUrl/chat/completions")
+                .addHeader("Authorization", "Bearer $apiKey")
+                .addHeader("Content-Type", "application/json")
+                .post(gson.toJson(payload).toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                val body = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    return@withContext Result.failure(Exception(friendlyHttpError(response.code, body)))
+                }
+                val parsed = parseNutritionLabelJson(body, gson)
+                    ?: return@withContext Result.failure(
+                        Exception(
+                            LocaleHelper.tr(
+                                isZh,
+                                "未能从照片中识别出有效的营养成分表，请拍清后重试",
+                                "Could not recognize a valid nutrition label from the photo"
+                            )
+                        )
+                    )
+                Result.success(parsed)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            Result.failure(Exception(friendlyNetworkError(e)))
+        } catch (e: Exception) {
+            Result.failure(
+                Exception(
+                    e.message ?: LocaleHelper.tr(isZh, "营养表识别失败，请重试", "Label recognition failed")
                 )
             )
         }
@@ -757,6 +928,30 @@ Units: weight_g/protein/fat/carbs/fiber_g/sugars_g/saturated_fat_g in grams (g);
             }
 
             return text.trim()
+        }
+
+        fun parseNutritionLabelJson(rawResponseOrJson: String, gson: Gson = Gson()): NutritionLabelAiResult? {
+            val content = runCatching {
+                val root = gson.fromJson(rawResponseOrJson, Map::class.java) as? Map<*, *>
+                @Suppress("UNCHECKED_CAST")
+                val choices = root?.get("choices") as? List<Map<String, Any>>
+                val msg = choices?.firstOrNull()?.get("message") as? Map<*, *>
+                when (val c = msg?.get("content")) {
+                    is String -> c
+                    is List<*> -> c.mapNotNull { (it as? Map<*, *>)?.get("text") as? String }.joinToString("")
+                    else -> rawResponseOrJson
+                }
+            }.getOrDefault(rawResponseOrJson)
+
+            val cleaned = extractJsonFromContent(content)
+            if (cleaned.isBlank()) return null
+            val parsed = runCatching { gson.fromJson(cleaned, NutritionLabelAiResult::class.java) }.getOrNull()
+                ?: return null
+            val hasEnergy = parsed.energyValue != null && parsed.energyValue.isFinite() && parsed.energyValue >= 0.0
+            val hasMacro = parsed.proteinG > 0.0 || parsed.fatG > 0.0 || parsed.carbsG > 0.0
+            if (!hasEnergy && !hasMacro) return null
+            val safeBasis = if (parsed.basisGrams.isFinite() && parsed.basisGrams > 0.0) parsed.basisGrams else 100.0
+            return parsed.copy(basisGrams = safeBasis)
         }
     }
 }

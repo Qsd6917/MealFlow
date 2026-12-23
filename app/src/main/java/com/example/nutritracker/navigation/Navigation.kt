@@ -18,14 +18,25 @@ sealed class Screen(val route: String) {
     data object Profile : Screen("profile")
     data object Settings : Screen("settings")
 
-    data object AddMeal : Screen("add_meal/{intakeTypeId}?date={date}") {
-        fun createRoute(intakeTypeId: Int, dateEpochDay: Long = LocalDate.now().toEpochDay()) =
-            "add_meal/$intakeTypeId?date=$dateEpochDay"
+    data object AddMeal : Screen("add_meal/{intakeTypeId}?date={date}&barcode={barcode}&labelUri={labelUri}") {
+        fun createRoute(
+            intakeTypeId: Int,
+            dateEpochDay: Long = LocalDate.now().toEpochDay(),
+            barcode: String = "",
+            labelUri: String = ""
+        ): String {
+            val encBarcode = android.net.Uri.encode(barcode)
+            val encLabel = android.net.Uri.encode(labelUri)
+            return "add_meal/$intakeTypeId?date=$dateEpochDay&barcode=$encBarcode&labelUri=$encLabel"
+        }
     }
 
-    data object CameraCapture : Screen("camera_capture?intakeTypeId={intakeTypeId}&date={date}") {
-        fun createRoute(intakeTypeId: Int = 0, dateEpochDay: Long = LocalDate.now().toEpochDay()) =
-            "camera_capture?intakeTypeId=$intakeTypeId&date=$dateEpochDay"
+    data object CameraCapture : Screen("camera_capture?intakeTypeId={intakeTypeId}&date={date}&mode={mode}") {
+        fun createRoute(
+            intakeTypeId: Int = 0,
+            dateEpochDay: Long = LocalDate.now().toEpochDay(),
+            mode: String = "food"
+        ) = "camera_capture?intakeTypeId=$intakeTypeId&date=$dateEpochDay&mode=$mode"
     }
 
     data object MealEdit : Screen("meal_edit?intakeId={intakeId}&mealId={mealId}&intakeTypeId={intakeTypeId}&date={date}") {
