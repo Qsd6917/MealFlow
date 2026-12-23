@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.nutritracker.data.dao.IntakeWithMeal
 import com.example.nutritracker.data.entity.IntakeType
 import com.example.nutritracker.data.entity.User
+import com.example.nutritracker.data.entity.WeightLog
 import com.example.nutritracker.data.repository.*
 import com.example.nutritracker.feature.home.HomeViewModel
 import com.example.nutritracker.feature.meal.formatIntakeAmount
@@ -61,12 +62,14 @@ data class AiReviewUiState(
 
 enum class AnalyticsRange(val days: Int, val label: String, val labelEn: String) {
     WEEK(7, "近7天", "7 Days"),
-    MONTH(30, "近30天", "30 Days");
+    MONTH(30, "近30天", "30 Days"),
+    QUARTER(90, "近90天", "90 Days");
 
     fun displayLabel(isZh: Boolean): String = if (isZh) label else labelEn
     fun chartTitle(isZh: Boolean): String = if (isZh) "${label}热量收支" else when (this) {
         WEEK -> "7-Day Calorie Balance"
         MONTH -> "30-Day Calorie Balance"
+        QUARTER -> "90-Day Calorie Balance"
     }
 }
 
@@ -83,6 +86,8 @@ data class AnalyticsUiState(
     val avgProteinG: Double = 0.0,
     val caloriePoints: List<DailyCaloriePoint> = emptyList(),
     val weightPoints: List<WeightChartPoint> = emptyList(),
+    val weightWindowDays: Int = 30,
+    val weightAvgDeltaKg: Double? = null,
     val targetWeightKg: Double? = null,
     val latestWeightKg: Double? = null,
     val usesImperial: Boolean = false,
@@ -128,8 +133,8 @@ class AnalyticsViewModel @Inject constructor(
         val (kcalAdj, useKj) = adjAndKj
         val today = dayBoundaryCalc.currentLogicalDay(offset)
         val startDate = today.minusDays(range.days.toLong() - 1L)
-        // Fetch 90 days for streak calculation even if viewing 7 days
-        val streakWindowStart = today.minusDays(89)
+        // Fetch at least 90 days for streak calculation even if viewing 7 days
+        val streakWindowStart = minOf(startDate, today.minusDays(89))
 
         combine(
             userRepo.getUserFlow(),
@@ -176,10 +181,17 @@ class AnalyticsViewModel @Inject constructor(
             val totalFat = periodIntakes.sumOf { it.meal.fat100 * it.intake.amount / 100.0 }
             val totalProtein = periodIntakes.sumOf { it.meal.proteins100 * it.intake.amount / 100.0 }
 
-            val weightChartPoints = weightLogs
-                .filter { !it.date.isBefore(today.minusDays(89)) }
-                .sortedBy { it.date }
-                .map { WeightChartPoint(it.date, it.weightKg) }
+            val weightWindowDays = maxOf(range.days, 30)
+            val weightChartPoints = computeWeightTrendPoints(
+                allLogs = weightLogs,
+                windowStart = today.minusDays(weightWindowDays.toLong() - 1L),
+                windowEnd = today
+            )
+            val weightAvgDeltaKg = if (weightChartPoints.size >= 2) {
+                val firstAvg = weightChartPoints.first().movingAvg7dKg
+                val lastAvg = weightChartPoints.last().movingAvg7dKg
+                if (firstAvg != null && lastAvg != null) lastAvg - firstAvg else null
+            } else null
 
             val photos = allWindowIntakes
                 .filter { !it.meal.localImagePath.isNullOrBlank() && File(it.meal.localImagePath).exists() }
@@ -225,6 +237,8 @@ class AnalyticsViewModel @Inject constructor(
                 avgProteinG = totalProtein / divisor,
                 caloriePoints = points,
                 weightPoints = weightChartPoints,
+                weightWindowDays = weightWindowDays,
+                weightAvgDeltaKg = weightAvgDeltaKg,
                 targetWeightKg = user?.targetWeightKg,
                 latestWeightKg = weightLogs.firstOrNull()?.weightKg ?: user?.weightKg,
                 usesImperial = user?.usesImperialUnits ?: false,
@@ -272,6 +286,9 @@ class AnalyticsViewModel @Inject constructor(
                 appendLine("日均摄入：${snap.avgIntakeKcal.roundToInt()} kcal" + if (snap.avgGoalKcal > 0) "（目标 ${snap.avgGoalKcal.roundToInt()} kcal）" else "")
                 appendLine("日均三大营养素：碳水 ${snap.avgCarbsG.roundToInt()}g，脂肪 ${snap.avgFatG.roundToInt()}g，蛋白质 ${snap.avgProteinG.roundToInt()}g")
                 appendLine("日均膳食纤维 ${snap.periodAvgMicros.fiberG.roundToInt()}g，钠 ${snap.periodAvgMicros.sodiumMg.roundToInt()}mg")
+                snap.weightAvgDeltaKg?.let { delta ->
+                    appendLine("体重7日均线变化：${String.format(java.util.Locale.US, "%+.1f", delta)} kg")
+                }
                 appendLine("每日热量明细：" + snap.caloriePoints.filter { it.intakeKcal > 0 }.joinToString("，") { "${it.date}:${it.intakeKcal.roundToInt()}" })
             }
             val prompt = "你是一位务实的中文营养师。基于以下饮食摘要，用简洁的 3 条要点给出客观评价与可执行改进建议（每条不超过 40 字，不要寒暄）：\n$summary"
@@ -349,5 +366,32 @@ class AnalyticsViewModel @Inject constructor(
             cursor = cursor.minusDays(1)
         }
         return count
+    }
+
+    companion object {
+        fun computeWeightTrendPoints(
+            allLogs: List<WeightLog>,
+            windowStart: LocalDate,
+            windowEnd: LocalDate
+        ): List<WeightChartPoint> {
+            val sorted = allLogs
+                .filter { it.weightKg.isFinite() && it.weightKg > 0.0 }
+                .sortedBy { it.date }
+                .associateBy { it.date }
+                .values
+                .sortedBy { it.date }
+            return sorted
+                .filter { !it.date.isBefore(windowStart) && !it.date.isAfter(windowEnd) }
+                .map { log ->
+                    val avgStart = log.date.minusDays(6)
+                    val windowValues = sorted.filter { !it.date.isBefore(avgStart) && !it.date.isAfter(log.date) }
+                    val avg = if (windowValues.isNotEmpty()) windowValues.map { it.weightKg }.average() else null
+                    WeightChartPoint(
+                        date = log.date,
+                        weightKg = log.weightKg,
+                        movingAvg7dKg = avg
+                    )
+                }
+        }
     }
 }

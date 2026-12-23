@@ -103,7 +103,10 @@ fun CalorieBarChart(
         ) {
             val count = points.size
             val slotW = size.width / count
-            val barW = (slotW * 0.56f).coerceIn(4.dp.toPx(), 24.dp.toPx())
+            val maxBarW = minOf(24.dp.toPx(), (slotW * 0.85f).coerceAtLeast(1.dp.toPx()))
+            val minBarW = minOf(if (count > 45) 1.5.dp.toPx() else 4.dp.toPx(), maxBarW)
+            val barW = (slotW * 0.6f).coerceIn(minBarW, maxBarW)
+            val barCorner = CornerRadius(minOf(4.dp.toPx(), barW / 2f))
             val chartH = size.height - 8.dp.toPx()
 
             // Horizontal grid lines
@@ -119,7 +122,8 @@ fun CalorieBarChart(
 
             // Bars
             points.forEachIndexed { i, point ->
-                val x = i * slotW + (slotW - barW) / 2f
+                val centerX = i * slotW + slotW / 2f
+                val x = centerX - barW / 2f
                 val ratio = (point.intakeKcal / maxVal).toFloat().coerceIn(0f, 1f)
                 val barH = (chartH * ratio).coerceAtLeast(if (point.intakeKcal > 0) 3.dp.toPx() else 0f)
                 val y = 4.dp.toPx() + chartH - barH
@@ -133,11 +137,13 @@ fun CalorieBarChart(
                 }
 
                 if (isSelected) {
+                    val selW = maxOf(slotW - 1.dp.toPx(), 4.dp.toPx())
+                    val selLeft = (centerX - selW / 2f).coerceIn(0f, (size.width - selW).coerceAtLeast(0f))
                     drawRoundRect(
                         color = selectedColor.copy(alpha = 0.14f),
-                        topLeft = Offset(i * slotW + 1.dp.toPx(), 0f),
-                        size = Size(slotW - 2.dp.toPx(), size.height),
-                        cornerRadius = CornerRadius(6.dp.toPx())
+                        topLeft = Offset(selLeft, 0f),
+                        size = Size(selW, size.height),
+                        cornerRadius = CornerRadius(minOf(6.dp.toPx(), selW / 2f))
                     )
                 }
 
@@ -146,7 +152,7 @@ fun CalorieBarChart(
                         color = barColor,
                         topLeft = Offset(x, y),
                         size = Size(barW, barH),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                        cornerRadius = barCorner
                     )
                 }
             }
@@ -311,7 +317,8 @@ private fun MacroLegendRow(label: String, grams: Double, pct: Int, color: Color)
 
 data class WeightChartPoint(
     val date: LocalDate,
-    val weightKg: Double
+    val weightKg: Double,
+    val movingAvg7dKg: Double? = null
 )
 
 @Composable
@@ -326,17 +333,22 @@ fun WeightLineChart(
     var selectedIdx by remember(sorted) { mutableStateOf(sorted.lastIndex) }
 
     val primary = MaterialTheme.colorScheme.primary
+    val rawLineColor = primary.copy(alpha = 0.35f)
+    val avgLineColor = MaterialTheme.colorScheme.primary
     val targetColor = MaterialTheme.colorScheme.tertiary
     val gridColor = MaterialTheme.colorScheme.surfaceVariant
     val pointCenterColor = MaterialTheme.colorScheme.surface
+    val hasMovingAvg = remember(sorted) { sorted.any { it.movingAvg7dKg != null } }
 
     val minKg = remember(sorted, targetWeightKg) {
-        val dataMin = sorted.minOf { it.weightKg }
+        val values = sorted.flatMap { listOfNotNull(it.weightKg, it.movingAvg7dKg) }
+        val dataMin = values.minOrNull() ?: sorted.minOf { it.weightKg }
         val minWithTarget = targetWeightKg?.let { minOf(dataMin, it) } ?: dataMin
         minWithTarget - 1.5
     }
     val maxKg = remember(sorted, targetWeightKg) {
-        val dataMax = sorted.maxOf { it.weightKg }
+        val values = sorted.flatMap { listOfNotNull(it.weightKg, it.movingAvg7dKg) }
+        val dataMax = values.maxOrNull() ?: sorted.maxOf { it.weightKg }
         val maxWithTarget = targetWeightKg?.let { maxOf(dataMax, it) } ?: dataMax
         (maxWithTarget + 1.5).coerceAtLeast(minKg + 2.0)
     }
@@ -354,8 +366,14 @@ fun WeightLineChart(
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val avgText = selected.movingAvg7dKg?.let { avg ->
+                    tr(
+                        " · 7日均 ${UnitCalc.formatWeight(avg, useImperial)}",
+                        " · 7d avg ${UnitCalc.formatWeight(avg, useImperial)}"
+                    )
+                }.orEmpty()
                 Text(
-                    text = UnitCalc.formatWeight(selected.weightKg, useImperial),
+                    text = UnitCalc.formatWeight(selected.weightKg, useImperial) + avgText,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -415,31 +433,59 @@ fun WeightLineChart(
             }
 
             if (coords.size >= 2) {
-                val path = Path().apply {
+                val rawPath = Path().apply {
                     moveTo(coords.first().x, coords.first().y)
                     for (i in 1 until coords.size) {
                         lineTo(coords[i].x, coords[i].y)
                     }
                 }
                 drawPath(
-                    path = path,
-                    color = primary,
+                    path = rawPath,
+                    color = if (hasMovingAvg) rawLineColor else avgLineColor,
+                    style = Stroke(width = if (hasMovingAvg) 1.5.dp.toPx() else 2.5.dp.toPx(), cap = StrokeCap.Round)
+                )
+            }
+
+            val avgCoords = sorted.mapIndexedNotNull { idx, p ->
+                p.movingAvg7dKg?.let { avg ->
+                    val x = if (sorted.size == 1) size.width / 2f else padX + usableW * idx / sorted.lastIndex
+                    Offset(x, yFor(avg))
+                }
+            }
+            if (avgCoords.size >= 2) {
+                val avgPath = Path().apply {
+                    moveTo(avgCoords.first().x, avgCoords.first().y)
+                    for (i in 1 until avgCoords.size) {
+                        lineTo(avgCoords[i].x, avgCoords[i].y)
+                    }
+                }
+                drawPath(
+                    path = avgPath,
+                    color = avgLineColor,
                     style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round)
                 )
             }
 
+            val dense = sorted.size > 35
             coords.forEachIndexed { idx, center ->
                 val isSel = idx == selectedIdx
+                val dotColor = if (hasMovingAvg && !isSel) rawLineColor.copy(alpha = 0.7f) else avgLineColor
                 drawCircle(
-                    color = primary,
-                    radius = if (isSel) 5.5.dp.toPx() else 3.5.dp.toPx(),
+                    color = dotColor,
+                    radius = when {
+                        isSel -> 5.5.dp.toPx()
+                        dense -> 2.dp.toPx()
+                        else -> 3.dp.toPx()
+                    },
                     center = center
                 )
-                drawCircle(
-                    color = pointCenterColor,
-                    radius = if (isSel) 2.5.dp.toPx() else 1.5.dp.toPx(),
-                    center = center
-                )
+                if (isSel || !dense) {
+                    drawCircle(
+                        color = pointCenterColor,
+                        radius = if (isSel) 2.5.dp.toPx() else 1.2.dp.toPx(),
+                        center = center
+                    )
+                }
             }
         }
 
@@ -453,6 +499,25 @@ fun WeightLineChart(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            Text(
+                text = sorted.last().date.format(DateTimeFormatter.ofPattern("MM/dd")),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            ChartLegendDot(
+                color = if (hasMovingAvg) rawLineColor.copy(alpha = 0.75f) else avgLineColor,
+                label = tr("当日", "Daily")
+            )
+            if (hasMovingAvg) {
+                ChartLegendDot(color = avgLineColor, label = tr("7日均线", "7d Avg"))
+            }
             if (targetWeightKg != null) {
                 ChartLegendDot(
                     color = targetColor,
@@ -462,11 +527,6 @@ fun WeightLineChart(
                     )
                 )
             }
-            Text(
-                text = sorted.last().date.format(DateTimeFormatter.ofPattern("MM/dd")),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

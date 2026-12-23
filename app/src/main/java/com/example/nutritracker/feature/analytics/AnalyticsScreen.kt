@@ -76,22 +76,20 @@ fun AnalyticsScreen(
         contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
     ) {
         item(key = "header") {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
                     text = tr("趋势分析", "Analytics"),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f)
+                    maxLines = 1
                 )
-                SingleChoiceSegmentedButtonRow {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     AnalyticsRange.entries.forEachIndexed { idx, r ->
                         SegmentedButton(
                             selected = state.range == r,
@@ -209,13 +207,34 @@ fun AnalyticsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = tr("体重变化趋势 (近90天)", "Weight Trend (90 Days)"),
+                            text = tr(
+                                "体重变化趋势 (近${state.weightWindowDays}天)",
+                                "Weight Trend (${state.weightWindowDays} Days)"
+                            ),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         TextButton(onClick = onNavigateToWeightHistory) {
                             Text(tr("管理记录", "Manage"))
                         }
+                    }
+
+                    if (state.weightAvgDeltaKg != null && state.avgGoalKcal > 0 && state.loggedDaysCount > 0) {
+                        val deltaDisplay = if (state.usesImperial) {
+                            "${String.format(java.util.Locale.US, "%+.1f", UnitCalc.kgToLbs(state.weightAvgDeltaKg!!))} lbs"
+                        } else {
+                            "${String.format(java.util.Locale.US, "%+.1f", state.weightAvgDeltaKg!!)} kg"
+                        }
+                        val energyDiff = state.avgIntakeKcal - state.avgGoalKcal
+                        val energyDiffDisplay = "${if (energyDiff >= 0) "+" else "-"}${UnitCalc.formatEnergy(kotlin.math.abs(energyDiff), state.useKj)}"
+                        Text(
+                            text = tr(
+                                "7日均重 $deltaDisplay · 日均较目标 $energyDiffDisplay",
+                                "7d avg $deltaDisplay · Daily vs goal $energyDiffDisplay"
+                            ),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
 
                     if (state.weightPoints.isEmpty()) {
