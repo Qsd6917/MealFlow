@@ -1,6 +1,7 @@
 package com.example.nutritracker.data
 
 import android.content.Context
+import com.example.nutritracker.feature.meal.DishTemplates
 import com.example.nutritracker.feature.meal.FoodReferenceDb
 import com.example.nutritracker.feature.meal.PersonalBarcodes
 import com.example.nutritracker.feature.meal.PersonalPortions
@@ -16,7 +17,7 @@ internal class RestoreFiles(private val images: File) {
     private val dir = Files.createTempDirectory(images.absoluteFile.parentFile!!.toPath(), ".restore-").toFile()
     private val staged = mutableMapOf<String, File>()
     private val undo = mutableListOf<() -> Unit>()
-    private val extras = setOf("custom_food_ref.json", "personal_portions.json", "personal_barcodes.json")
+    private val extras = setOf("custom_food_ref.json", "personal_portions.json", "personal_barcodes.json", "dish_templates.json")
     var imported = 0
     var skipped = 0
 
@@ -70,12 +71,14 @@ internal class RestoreFiles(private val images: File) {
                 when (name) {
                     "custom_food_ref.json" -> FoodReferenceDb.reload(context)
                     "personal_portions.json" -> PersonalPortions.reload(context)
+                    "dish_templates.json" -> DishTemplates.reload(context)
                     else -> PersonalBarcodes.reload(context)
                 }
             }
             val n = when (name) {
                 "custom_food_ref.json" -> FoodReferenceDb.importCustomJson(context, json, merge).also { refs = it }
                 "personal_portions.json" -> PersonalPortions.importJson(context, json, merge)
+                "dish_templates.json" -> DishTemplates.importJson(context, json, merge)
                 else -> PersonalBarcodes.importJson(context, json, merge)
             }
             if (n == 0) throw IOException("Invalid $name")

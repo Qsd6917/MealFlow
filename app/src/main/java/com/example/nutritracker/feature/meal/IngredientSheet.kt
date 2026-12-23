@@ -8,6 +8,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -24,7 +25,9 @@ import java.time.LocalDate
 fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
                     ai: () -> Unit, saved: () -> Unit) {
     val library by vm.library.collectAsStateWithLifecycle(emptyList())
-    val history by vm.pastDishes.collectAsStateWithLifecycle(emptyList())
+    val allTemplates by vm.allDishTemplates.collectAsStateWithLifecycle()
+    val visibleTemplates = remember(allTemplates) { allTemplates.filterNot { it.hidden } }
+    var showTemplateManager by remember { mutableStateOf(false) }
     val rows = vm.draft
     var eaten by remember { mutableStateOf("") }
     var menu by remember { mutableStateOf(false) }
@@ -61,10 +64,36 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
                         }
                     }
                 }
-                if(vm.importText.isBlank() && !vm.busy) item {
-                    history.take(4).forEach { food ->
-                            TextButton(onClick={vm.reuse(food)}) { Text("复用 · "+food.name) }
+                if (vm.importText.isBlank() && !vm.busy && allTemplates.isNotEmpty()) item {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "常用复用",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(onClick = { showTemplateManager = true }) {
+                                Text("管理")
+                            }
                         }
+                        visibleTemplates.take(6).forEach { item ->
+                            TextButton(onClick = { vm.reuse(item.meal) }) {
+                                if (item.pinned) {
+                                    Icon(
+                                        Icons.Filled.PushPin,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(14.dp).padding(end = 2.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                }
+                                Text("复用 · " + item.displayName)
+                            }
+                        }
+                    }
                 }
             }
             Button(onClick = { focus.clearFocus(); vm.preview(library) },
@@ -156,6 +185,16 @@ fun IngredientSheet(vm: AddMealViewModel, type: IntakeType, date: LocalDate,
                 }
             }
         }
+    }
+
+    if (showTemplateManager) {
+        DishTemplateManageDialog(
+            items = allTemplates,
+            onTogglePin = { vm.toggleDishPin(it) },
+            onToggleHidden = { vm.toggleDishHidden(it) },
+            onRename = { name, alias -> vm.renameDishTemplate(name, alias) },
+            onDismiss = { showTemplateManager = false }
+        )
     }
 }
 

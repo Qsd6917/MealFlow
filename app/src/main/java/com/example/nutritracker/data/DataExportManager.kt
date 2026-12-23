@@ -397,6 +397,11 @@ class DataExportManager @Inject constructor(
                     zip.write(barcodesJson.toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
+                com.example.nutritracker.feature.meal.DishTemplates.exportJson(ctx)?.let { templatesJson ->
+                    zip.putNextEntry(ZipEntry("dish_templates.json"))
+                    zip.write(templatesJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                }
             }
         }
     }

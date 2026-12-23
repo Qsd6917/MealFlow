@@ -62,7 +62,10 @@ import kotlin.math.roundToInt
 fun AddMealScreen(
     intakeTypeId: Int,
     dateEpochDay: Long = LocalDate.now().toEpochDay(),
+    initialBarcode: String = "",
+    initialLabelUri: String = "",
     onNavigateToCamera: (Int, Long) -> Unit,
+    onNavigateToCameraMode: (Int, Long, String) -> Unit = { t, d, _ -> onNavigateToCamera(t, d) },
     onMealSaved: () -> Unit,
     onNavigateToEdit: (Long, Long, Int, Long) -> Unit,
     onNavigateToLibrary: (Int, Long) -> Unit,
@@ -96,6 +99,8 @@ fun AddMealScreen(
     val offLoading by vm.offLoading.collectAsStateWithLifecycle()
     val offError by vm.offError.collectAsStateWithLifecycle()
     val offSearched by vm.offSearched.collectAsStateWithLifecycle()
+    val labelAiLoading by vm.labelAiLoading.collectAsStateWithLifecycle()
+    val labelAiError by vm.labelAiError.collectAsStateWithLifecycle()
 
     val aiTasks by vm.aiTasks.collectAsStateWithLifecycle()
     val aiActiveCount by vm.aiActiveCount.collectAsStateWithLifecycle()
@@ -111,9 +116,68 @@ fun AddMealScreen(
     var quickLogMealTarget by remember { mutableStateOf<Meal?>(null) }
     var quickLogRecipeTarget by remember { mutableStateOf<RecipeWithIngredients?>(null) }
     var showLabelParserDialog by remember { mutableStateOf(false) }
+    var labelDialogName by remember { mutableStateOf("") }
+    var labelDialogText by remember { mutableStateOf("") }
+    var labelDialogFallbackMeal by remember { mutableStateOf<Meal?>(null) }
+    var labelDialogIsPerMl by remember { mutableStateOf(false) }
+    var consumedInitialBarcode by rememberSaveable(initialBarcode) { mutableStateOf(false) }
+    var consumedInitialLabel by rememberSaveable(initialLabelUri) { mutableStateOf(false) }
+
+    val scannedBarcodeState = navController.currentBackStackEntry?.savedStateHandle
+        ?.getStateFlow<String?>("scanned_barcode", null)?.collectAsStateWithLifecycle()
+    val labelImageUriState = navController.currentBackStackEntry?.savedStateHandle
+        ?.getStateFlow<String?>("label_image_uri", null)?.collectAsStateWithLifecycle()
+
+    LaunchedEffect(scannedBarcodeState?.value) {
+        val code = scannedBarcodeState?.value
+        if (!code.isNullOrBlank()) {
+            navController.currentBackStackEntry?.savedStateHandle?.remove<String>("scanned_barcode")
+            showImport = false
+            vm.setSearchQuery(code)
+            vm.searchOpenFoodFacts()
+        }
+    }
+
+    LaunchedEffect(initialBarcode) {
+        if (initialBarcode.isNotBlank() && !consumedInitialBarcode) {
+            consumedInitialBarcode = true
+            showImport = false
+            vm.setSearchQuery(initialBarcode)
+            vm.searchOpenFoodFacts()
+        }
+    }
+
+    val context = LocalContext.current
+
+    fun triggerLabelImageParse(uriStr: String) {
+        showImport = false
+        showLabelParserDialog = true
+        labelDialogFallbackMeal = null
+        labelDialogIsPerMl = false
+        vm.analyzeNutritionLabelImage(context, Uri.parse(uriStr)) { name, canonicalText, fallbackMeal, isPerMl ->
+            if (name.isNotBlank()) labelDialogName = name
+            labelDialogText = canonicalText
+            labelDialogFallbackMeal = fallbackMeal
+            labelDialogIsPerMl = isPerMl
+        }
+    }
+
+    LaunchedEffect(labelImageUriState?.value) {
+        val uriStr = labelImageUriState?.value
+        if (!uriStr.isNullOrBlank()) {
+            navController.currentBackStackEntry?.savedStateHandle?.remove<String>("label_image_uri")
+            triggerLabelImageParse(uriStr)
+        }
+    }
+
+    LaunchedEffect(initialLabelUri) {
+        if (initialLabelUri.isNotBlank() && !consumedInitialLabel) {
+            consumedInitialLabel = true
+            triggerLabelImageParse(initialLabelUri)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
 
     val firstPendingId = pendingConfirmTasks.firstOrNull()?.id
     LaunchedEffect(firstPendingId) {
@@ -249,9 +313,16 @@ fun AddMealScreen(
                     },
                     leadingIcon = { Icon(Icons.Filled.Search, null) },
                     trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { vm.setSearchQuery("") }) {
-                                Icon(Icons.Filled.Clear, tr("清除", "Clear"))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { vm.setSearchQuery("") }) {
+                                    Icon(Icons.Filled.Clear, tr("清除", "Clear"))
+                                }
+                            }
+                            IconButton(onClick = {
+                                onNavigateToCameraMode(intakeType.ordinal, targetDate.toEpochDay(), "barcode")
+                            }) {
+                                Icon(Icons.Filled.QrCodeScanner, tr("扫条码", "Scan barcode"))
                             }
                         }
                     },
@@ -359,10 +430,27 @@ fun AddMealScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                                     )
-                                    TextButton(onClick = { showLabelParserDialog = true }) {
-                                        Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(tr("粘贴/识别包装营养成分表", "Parse Nutrition Label"))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(onClick = {
+                                            val bHint = searchQuery.trim().takeIf { it.all { c -> c.isDigit() } && it.length in 8..14 }
+                                            labelDialogName = if (bHint == null) searchQuery.trim() else ""
+                                            labelDialogText = ""
+                                            labelDialogFallbackMeal = null
+                                            labelDialogIsPerMl = false
+                                            vm.clearLabelAiError()
+                                            showLabelParserDialog = true
+                                        }) {
+                                            Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(tr("粘贴营养表", "Paste Label"))
+                                        }
+                                        TextButton(onClick = {
+                                            onNavigateToCameraMode(intakeType.ordinal, targetDate.toEpochDay(), "label")
+                                        }) {
+                                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(tr("拍营养表建档", "Scan Label"))
+                                        }
                                     }
                                 }
                             }
@@ -514,32 +602,67 @@ fun AddMealScreen(
 
     if (showLabelParserDialog) {
         val barcodeHint = searchQuery.trim().takeIf { it.all { c -> c.isDigit() } && it.length in 8..14 }
-        var foodName by remember { mutableStateOf(if (barcodeHint == null) searchQuery.trim() else "") }
         var saving by remember { mutableStateOf(false) }
-        var rawLabel by remember { mutableStateOf("") }
-        val parsed = remember(rawLabel, foodName) { NutritionLabelParser.parse(rawLabel, foodName) }
+        val textParsed = remember(labelDialogText, labelDialogName) { NutritionLabelParser.parse(labelDialogText, labelDialogName) }
+        val parsed = textParsed ?: labelDialogFallbackMeal?.copy(
+            name = labelDialogName.trim().ifEmpty { labelDialogFallbackMeal?.name.orEmpty().ifEmpty { "包装食品" } }
+        )
         AlertDialog(
-            onDismissRequest = { if (!saving) showLabelParserDialog = false },
+            onDismissRequest = { if (!saving && !labelAiLoading) showLabelParserDialog = false },
             title = { Text(tr("包装营养成分表解析", "Parse Nutrition Label")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (barcodeHint != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (barcodeHint != null) {
+                            Text(
+                                tr("将绑定条码：$barcodeHint", "Will bind barcode: $barcodeHint"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            Spacer(Modifier.weight(1f))
+                        }
+                        TextButton(
+                            enabled = !saving && !labelAiLoading,
+                            onClick = {
+                                onNavigateToCameraMode(intakeType.ordinal, targetDate.toEpochDay(), "label")
+                            }
+                        ) {
+                            Icon(Icons.Filled.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(tr("拍照识别营养表", "Scan Label"))
+                        }
+                    }
+                    if (labelAiLoading) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(
-                            tr("将绑定条码：$barcodeHint", "Will bind barcode: $barcodeHint"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
+                            tr("正在识别营养成分表...", "Recognizing nutrition label..."),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    labelAiError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
                     OutlinedTextField(
-                        value = foodName,
-                        onValueChange = { foodName = it },
+                        value = labelDialogName,
+                        onValueChange = { labelDialogName = it },
                         label = { Text(tr("商品名称", "Product Name")) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = rawLabel,
-                        onValueChange = { rawLabel = it },
+                        value = labelDialogText,
+                        onValueChange = {
+                            labelDialogText = it
+                            labelDialogFallbackMeal = null
+                            labelDialogIsPerMl = false
+                        },
                         label = { Text(tr("粘贴营养表（默认每100g，每份请注明克数）", "Paste label (default 100g, specify serving grams)")) },
                         placeholder = { Text("能量 223千焦\n蛋白质 5.0克\n脂肪 2.5克\n碳水化合物 2.8克\n钠 25毫克") },
                         minLines = 4,
@@ -547,16 +670,24 @@ fun AddMealScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     if (parsed != null) {
+                        val basisLabel = if (labelDialogIsPerMl) tr("每100ml", "Per 100ml") else tr("每100g", "Per 100g")
                         Text(
                             tr(
-                                "每100g：${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · 蛋 ${parsed.proteins100}g · 脂 ${parsed.fat100}g · 碳 ${parsed.carbohydrates100}g" +
+                                "$basisLabel：${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · 蛋 ${parsed.proteins100}g · 脂 ${parsed.fat100}g · 碳 ${parsed.carbohydrates100}g" +
                                     (parsed.sodium100?.let { " · 钠 ${it.roundToInt()}mg" } ?: ""),
-                                "Per 100g: ${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · P ${parsed.proteins100}g · F ${parsed.fat100}g · C ${parsed.carbohydrates100}g"
+                                "$basisLabel: ${UnitCalc.formatEnergy(parsed.energyKcal100, useKj)} · P ${parsed.proteins100}g · F ${parsed.fat100}g · C ${parsed.carbohydrates100}g"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary
                         )
-                    } else if (rawLabel.isNotBlank()) {
+                        if (labelDialogIsPerMl) {
+                            Text(
+                                tr("注：原表按毫升标注，当前按 100ml 数值暂存", "Note: Label is per ml; stored as per 100ml"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else if (labelDialogText.isNotBlank() && !labelAiLoading) {
                         Text(tr("请检查营养数据和计量单位，每份需注明克数，且只保留一列。",
                             "Check the label. Use one column and specify grams per serving."),
                             style = MaterialTheme.typography.bodySmall)
@@ -565,7 +696,7 @@ fun AddMealScreen(
             },
             confirmButton = {
                 Button(
-                    enabled = parsed != null && !saving,
+                    enabled = parsed != null && !saving && !labelAiLoading,
                     onClick = {
                         parsed?.let { meal ->
                             if (saving) return@let
@@ -591,7 +722,7 @@ fun AddMealScreen(
                 ) { Text(tr("保存并记录", "Save & Log")) }
             },
             dismissButton = {
-                TextButton(enabled = !saving, onClick = { showLabelParserDialog = false }) { Text(tr("取消", "Cancel")) }
+                TextButton(enabled = !saving && !labelAiLoading, onClick = { showLabelParserDialog = false }) { Text(tr("取消", "Cancel")) }
             }
         )
     }

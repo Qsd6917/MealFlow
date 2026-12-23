@@ -142,6 +142,50 @@ class AddMealViewModel @Inject constructor(
     private val _offSearched = MutableStateFlow(false)
     val offSearched: StateFlow<Boolean> = _offSearched.asStateFlow()
 
+    private val _labelAiLoading = MutableStateFlow(false)
+    val labelAiLoading: StateFlow<Boolean> = _labelAiLoading.asStateFlow()
+
+    private val _labelAiError = MutableStateFlow<String?>(null)
+    val labelAiError: StateFlow<String?> = _labelAiError.asStateFlow()
+
+    fun clearLabelAiError() {
+        _labelAiError.value = null
+    }
+
+    fun analyzeNutritionLabelImage(
+        context: Context,
+        uri: Uri,
+        onResult: (name: String, canonicalText: String, fallbackMeal: Meal?, isPerMl: Boolean) -> Unit
+    ) {
+        if (_labelAiLoading.value) return
+        _labelAiLoading.value = true
+        _labelAiError.value = null
+        viewModelScope.launch {
+            try {
+                val apiKey = settingsRepo.aiApiKey.first().trim()
+                val baseUrl = settingsRepo.aiBaseUrl.first().trim()
+                val model = settingsRepo.aiModel.first().trim()
+                if (apiKey.isBlank() || baseUrl.isBlank() || model.isBlank()) {
+                    _labelAiError.value = "请先在「设置」中配置 AI 接口与模型，或手动粘贴营养表"
+                    return@launch
+                }
+                val isZh = LocaleHelper.isChinese(context)
+                val analyzer = com.example.nutritracker.feature.camera.AiFoodAnalyzer(
+                    http, com.google.gson.Gson(), apiKey, baseUrl, model, isZh = isZh
+                )
+                val res = analyzer.analyzeNutritionLabel(context, uri)
+                res.onSuccess { ai ->
+                    onResult(ai.name, ai.toCanonicalLabelText(), ai.toMealPer100(ai.name), ai.isPerMl)
+                }.onFailure { err ->
+                    _labelAiError.value = err.message ?: "营养表识别失败，请重试"
+                }
+            } finally {
+                _labelAiLoading.value = false
+                com.example.nutritracker.util.ImageUtils.cleanupTempFiles(context, listOf(uri))
+            }
+        }
+    }
+
     private var offSearchJob: kotlinx.coroutines.Job? = null
 
     fun setSearchQuery(q: String) {
@@ -370,6 +414,13 @@ class AddMealViewModel @Inject constructor(
     }
 
     val library = mealRepo.getLibraryFlow()
+    private val _templatePrefs = MutableStateFlow<Map<String, DishTemplateEntry>>(
+        run {
+            DishTemplates.load(appContext)
+            DishTemplates.snapshot()
+        }
+    )
+
     private val recentMonthIntakes = combine(
         _date,
         settingsRepo.dayBoundaryMinutes
@@ -383,13 +434,39 @@ class AddMealViewModel @Inject constructor(
         )
     }
 
-    val pastDishes: Flow<List<Meal>> = combine(
+    val allDishTemplates: StateFlow<List<DishTemplateItem>> = combine(
         mealRepo.getAllFlow(),
         recentMonthIntakes,
         _intakeType,
-        _date
-    ) { meals, intakes, currentType, today ->
-        rankRecentDishes(meals, intakes, currentType, today)
+        _date,
+        _templatePrefs
+    ) { meals, intakes, currentType, today, prefs ->
+        val rankedAll = rankRecentDishes(meals, intakes, currentType, today, prefs = prefs, includeHidden = true)
+        rankedAll.map { meal ->
+            val pref = prefs[meal.name]
+            DishTemplateItem(
+                meal = meal,
+                displayName = pref?.displayName() ?: meal.name,
+                pinned = pref?.pinned == true,
+                hidden = pref?.hidden == true
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val pastDishes: Flow<List<Meal>> = allDishTemplates.map { list ->
+        list.filterNot { it.hidden }.map { it.meal }
+    }
+
+    fun toggleDishPin(dishName: String) {
+        _templatePrefs.value = DishTemplates.togglePin(appContext, dishName)
+    }
+
+    fun toggleDishHidden(dishName: String) {
+        _templatePrefs.value = DishTemplates.toggleHidden(appContext, dishName)
+    }
+
+    fun renameDishTemplate(dishName: String, newAlias: String) {
+        _templatePrefs.value = DishTemplates.setAlias(appContext, dishName, newAlias)
     }
 
     var draft by androidx.compose.runtime.mutableStateOf<List<IngredientDraft>>(emptyList())
@@ -520,9 +597,11 @@ class AddMealViewModel @Inject constructor(
     fun reuse(food:Meal) {
         val (restoredRows, restoredCooked) = draftsFromDish(food)
         if (restoredRows.isEmpty()) return
+        val alias = _templatePrefs.value[food.name]?.alias?.trim()?.takeIf { it.isNotEmpty() }
+        val finalRows = if (alias != null) restoredRows.map { it.copy(dish = alias) } else restoredRows
         percent = "100"
         cooked = restoredCooked
-        review(restoredRows)
+        review(finalRows)
     }
 
     fun saveDraft(type: IntakeType, date: LocalDate, done: () -> Unit) {
@@ -647,14 +726,17 @@ class AddMealViewModel @Inject constructor(
             meals: List<Meal>,
             recentIntakes: List<IntakeWithMeal>,
             currentType: IntakeType,
-            referenceDate: LocalDate
+            referenceDate: LocalDate,
+            prefs: Map<String, DishTemplateEntry> = emptyMap(),
+            includeHidden: Boolean = false
         ): List<Meal> {
             val candidates = meals
                 .filter {
                     !it.isArchived &&
                         it.source == MealSource.RECIPE &&
                         it.foodItemsJson != null &&
-                        it.portionLabel in listOf("整份", "成品")
+                        it.portionLabel in listOf("整份", "成品") &&
+                        (includeHidden || prefs[it.name]?.hidden != true)
                 }
                 .sortedByDescending { it.id }
                 .distinctBy { it.name }
@@ -678,14 +760,15 @@ class AddMealViewModel @Inject constructor(
                 }
 
             return candidates.sortedWith(
-                compareByDescending<Meal> { meal ->
-                    val stats = statsByName[meal.name] ?: return@compareByDescending 0.0
-                    val daysAgo = java.time.temporal.ChronoUnit.DAYS
-                        .between(stats.lastDateTime.toLocalDate(), referenceDate)
-                        .coerceAtLeast(0L)
-                    val recencyBonus = 3.0 / (1.0 + daysAgo / 7.0)
-                    stats.count * 2.0 + stats.sameTypeCount * 1.5 + recencyBonus
-                }
+                compareByDescending<Meal> { prefs[it.name]?.pinned == true }
+                    .thenByDescending { meal ->
+                        val stats = statsByName[meal.name] ?: return@thenByDescending 0.0
+                        val daysAgo = java.time.temporal.ChronoUnit.DAYS
+                            .between(stats.lastDateTime.toLocalDate(), referenceDate)
+                            .coerceAtLeast(0L)
+                        val recencyBonus = 3.0 / (1.0 + daysAgo / 7.0)
+                        stats.count * 2.0 + stats.sameTypeCount * 1.5 + recencyBonus
+                    }
                     .thenByDescending { statsByName[it.name]?.lastDateTime ?: LocalDateTime.MIN }
                     .thenByDescending { it.id }
             )

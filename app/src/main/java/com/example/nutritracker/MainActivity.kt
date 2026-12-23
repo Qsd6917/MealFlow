@@ -177,17 +177,26 @@ fun NutriTrackerNav(
             route = Screen.AddMeal.route,
             arguments = listOf(
                 navArgument("intakeTypeId") { type = NavType.IntType },
-                navArgument("date") { type = NavType.LongType; defaultValue = LocalDate.now().toEpochDay() }
+                navArgument("date") { type = NavType.LongType; defaultValue = LocalDate.now().toEpochDay() },
+                navArgument("barcode") { type = NavType.StringType; defaultValue = "" },
+                navArgument("labelUri") { type = NavType.StringType; defaultValue = "" }
             )
         ) { backStackEntry ->
             val typeId = backStackEntry.arguments?.getInt("intakeTypeId")
                 ?: IntakeType.suggestForTime().ordinal
             val dateEpochDay = backStackEntry.arguments?.getLong("date") ?: LocalDate.now().toEpochDay()
+            val initialBarcode = backStackEntry.arguments?.getString("barcode")?.let { android.net.Uri.decode(it) }.orEmpty()
+            val initialLabelUri = backStackEntry.arguments?.getString("labelUri")?.let { android.net.Uri.decode(it) }.orEmpty()
             AddMealScreen(
                 intakeTypeId = typeId,
                 dateEpochDay = dateEpochDay,
+                initialBarcode = initialBarcode,
+                initialLabelUri = initialLabelUri,
                 onNavigateToCamera = { selectedTypeId, selectedDateEpoch ->
                     rootNav.navigate(Screen.CameraCapture.createRoute(selectedTypeId, selectedDateEpoch))
+                },
+                onNavigateToCameraMode = { selectedTypeId, selectedDateEpoch, mode ->
+                    rootNav.navigate(Screen.CameraCapture.createRoute(selectedTypeId, selectedDateEpoch, mode))
                 },
                 onMealSaved = { rootNav.popBackStack() },
                 onNavigateToEdit = { intakeId, mealId, tId, selectedDateEpoch ->
@@ -204,12 +213,16 @@ fun NutriTrackerNav(
             route = Screen.CameraCapture.route,
             arguments = listOf(
                 navArgument("intakeTypeId") { type = NavType.IntType; defaultValue = 0 },
-                navArgument("date") { type = NavType.LongType; defaultValue = LocalDate.now().toEpochDay() }
+                navArgument("date") { type = NavType.LongType; defaultValue = LocalDate.now().toEpochDay() },
+                navArgument("mode") { type = NavType.StringType; defaultValue = "food" }
             )
         ) { backStackEntry ->
             val intakeTypeId = backStackEntry.arguments?.getInt("intakeTypeId") ?: 0
             val dateEpochDay = backStackEntry.arguments?.getLong("date") ?: LocalDate.now().toEpochDay()
+            val modeKey = backStackEntry.arguments?.getString("mode")
+            val initialMode = com.example.nutritracker.feature.camera.CameraCaptureMode.fromRouteKey(modeKey)
             CameraCaptureScreen(
+                initialMode = initialMode,
                 onImageSelected = { uris, notes ->
                     val urisJson = Gson().toJson(uris.map { it.toString() })
                     rootNav.previousBackStackEntry?.savedStateHandle?.set("selected_image_uris", urisJson)
@@ -217,6 +230,26 @@ fun NutriTrackerNav(
                     rootNav.previousBackStackEntry?.savedStateHandle?.set("intake_type_id", intakeTypeId)
                     rootNav.previousBackStackEntry?.savedStateHandle?.set("selected_date", dateEpochDay)
                     rootNav.popBackStack()
+                },
+                onBarcodeScanned = { code ->
+                    val prev = rootNav.previousBackStackEntry
+                    if (prev?.destination?.route?.startsWith("add_meal/") == true) {
+                        prev.savedStateHandle["scanned_barcode"] = code
+                        rootNav.popBackStack()
+                    } else {
+                        rootNav.popBackStack()
+                        rootNav.navigate(Screen.AddMeal.createRoute(intakeTypeId, dateEpochDay, barcode = code))
+                    }
+                },
+                onNutritionLabelCaptured = { uri ->
+                    val prev = rootNav.previousBackStackEntry
+                    if (prev?.destination?.route?.startsWith("add_meal/") == true) {
+                        prev.savedStateHandle["label_image_uri"] = uri.toString()
+                        rootNav.popBackStack()
+                    } else {
+                        rootNav.popBackStack()
+                        rootNav.navigate(Screen.AddMeal.createRoute(intakeTypeId, dateEpochDay, labelUri = uri.toString()))
+                    }
                 },
                 onBack = { rootNav.popBackStack() }
             )
