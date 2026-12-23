@@ -6,21 +6,22 @@ import kotlinx.coroutines.withContext
 import com.example.nutritracker.data.entity.Meal
 import com.example.nutritracker.data.entity.MealSource
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import java.io.File
 import java.io.InputStreamReader
 
 data class BarcodeFoodEntry(
-    val barcode: String = "",
-    val name: String = "",
-    val kcal100: Double = 0.0,
-    val protein100: Double = 0.0,
-    val fat100: Double = 0.0,
-    val carbs100: Double = 0.0,
-    val sodium100: Double? = null,
-    val sugars100: Double? = null,
-    val fiber100: Double? = null,
-    val satFat100: Double? = null
+    @SerializedName("barcode") val barcode: String = "",
+    @SerializedName("name") val name: String = "",
+    @SerializedName("kcal100") val kcal100: Double = 0.0,
+    @SerializedName("protein100") val protein100: Double = 0.0,
+    @SerializedName("fat100") val fat100: Double = 0.0,
+    @SerializedName("carbs100") val carbs100: Double = 0.0,
+    @SerializedName("sodium100") val sodium100: Double? = null,
+    @SerializedName("sugars100") val sugars100: Double? = null,
+    @SerializedName("fiber100") val fiber100: Double? = null,
+    @SerializedName("satFat100") val satFat100: Double? = null
 ) {
     fun toMeal(): Meal = Meal(
         name = name,

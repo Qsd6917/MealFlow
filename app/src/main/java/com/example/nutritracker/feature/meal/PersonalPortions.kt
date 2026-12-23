@@ -2,15 +2,16 @@ package com.example.nutritracker.feature.meal
 
 import android.content.Context
 import com.google.gson.Gson
+import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import java.io.File
 import java.io.InputStreamReader
 
 data class PersonalPortion(
-    val foodName: String = "",
-    val unit: String = "",
-    val amount: Double = 0.0,
-    val isVolume: Boolean = false
+    @SerializedName("foodName") val foodName: String = "",
+    @SerializedName("unit") val unit: String = "",
+    @SerializedName("amount") val amount: Double = 0.0,
+    @SerializedName("isVolume") val isVolume: Boolean = false
 )
 
 object PersonalPortions {

@@ -9,6 +9,11 @@
 # Keep AI & Export data transfer classes and database entities from R8 field obfuscation
 -keep class com.example.nutritracker.feature.camera.NutritionResult { *; }
 -keep class com.example.nutritracker.feature.camera.NutritionResult$* { *; }
+-keep class com.example.nutritracker.feature.camera.NutritionLabelAiResult { *; }
+-keep class com.example.nutritracker.feature.meal.FoodRefEntry { *; }
+-keep class com.example.nutritracker.feature.meal.BarcodeFoodEntry { *; }
+-keep class com.example.nutritracker.feature.meal.PersonalPortion { *; }
+-keep class com.example.nutritracker.feature.meal.DishTemplateEntry { *; }
 -keep class com.example.nutritracker.data.ExportBundle { *; }
 -keep class com.example.nutritracker.data.ExportBundle$* { *; }
 -keep class com.example.nutritracker.data.entity.** { *; }

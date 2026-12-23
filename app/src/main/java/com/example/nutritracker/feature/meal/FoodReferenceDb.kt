@@ -5,22 +5,23 @@ import com.example.nutritracker.data.entity.Meal
 import com.example.nutritracker.data.entity.MealSource
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.google.gson.annotations.SerializedName
 import com.google.gson.reflect.TypeToken
 import java.io.File
 import java.io.InputStreamReader
 
 data class FoodRefEntry(
-    val n: String = "",
-    val c: String = "",
-    val k: Double = 0.0,
-    val p: Double = 0.0,
-    val f: Double = 0.0,
-    val ch: Double = 0.0,
-    val fb: Double? = null,
-    val na: Double? = null,
-    val cl: Double? = null,
-    val b: String? = null,
-    val a: List<String>? = null
+    @SerializedName("n") val n: String = "",
+    @SerializedName("c") val c: String = "",
+    @SerializedName("k") val k: Double = 0.0,
+    @SerializedName("p") val p: Double = 0.0,
+    @SerializedName("f") val f: Double = 0.0,
+    @SerializedName("ch") val ch: Double = 0.0,
+    @SerializedName("fb") val fb: Double? = null,
+    @SerializedName("na") val na: Double? = null,
+    @SerializedName("cl") val cl: Double? = null,
+    @SerializedName("b") val b: String? = null,
+    @SerializedName("a") val a: List<String>? = null
 ) {
     fun toMeal(): Meal = Meal(
         name = n,

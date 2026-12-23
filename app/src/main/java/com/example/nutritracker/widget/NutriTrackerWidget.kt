@@ -53,6 +53,7 @@ import com.example.nutritracker.util.DayBoundaryCalc
 import com.example.nutritracker.util.LocaleHelper
 import com.example.nutritracker.util.MacroCalc
 import com.example.nutritracker.util.UnitCalc
+import com.example.nutritracker.util.WaterGoalCalc
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -109,6 +110,7 @@ private data class WidgetPrefs(
     val fatPct: Double,
     val proteinPct: Double,
     val waterGoalMl: Int,
+    val waterGoalAuto: Boolean = true,
     val quickWaterMl: Int,
     val useKj: Boolean,
     val isZh: Boolean
@@ -116,21 +118,27 @@ private data class WidgetPrefs(
 
 private object WidgetSupport {
     private fun prefsFlow(settings: SettingsRepository): Flow<WidgetPrefs> {
+        val waterFlow = combine(
+            settings.waterGoalMl,
+            settings.waterGoalAuto,
+            settings.waterQuickAmounts
+        ) { goal, auto, quick -> Triple(goal, auto, quick) }
+
         val coreFlow = combine(
             settings.dayBoundaryMinutes,
             settings.kcalAdjustment,
-            settings.waterGoalMl,
-            settings.waterQuickAmounts,
+            waterFlow,
             settings.useKj
-        ) { offset, kcalAdj, waterGoal, quickAmounts, useKj ->
-            val quickMl = quickAmounts.firstOrNull { it > 0 } ?: 250
+        ) { offset, kcalAdj, water, useKj ->
+            val quickMl = water.third.firstOrNull { it > 0 } ?: 250
             WidgetPrefs(
                 dayOffsetMin = offset,
                 kcalAdjustment = kcalAdj,
                 carbPct = MacroCalc.DEFAULT_CARB_PCT,
                 fatPct = MacroCalc.DEFAULT_FAT_PCT,
                 proteinPct = MacroCalc.DEFAULT_PROTEIN_PCT,
-                waterGoalMl = waterGoal.coerceAtLeast(100),
+                waterGoalMl = water.first.coerceAtLeast(100),
+                waterGoalAuto = water.second,
                 quickWaterMl = quickMl,
                 useKj = useKj,
                 isZh = LocaleHelper.isSystemChinese()
@@ -216,7 +224,7 @@ private object WidgetSupport {
         val fatG = fatTracked.roundToInt()
         val proteinG = proteinTracked.roundToInt()
 
-        val waterGoal = prefs.waterGoalMl.coerceAtLeast(100)
+        val waterGoal = WaterGoalCalc.effectiveGoalMl(user, prefs.waterGoalMl, prefs.waterGoalAuto, today)
         val waterProgress = (waterMl.toFloat() / waterGoal.toFloat()).coerceIn(0f, 1f)
 
         return WidgetSnapshot(
